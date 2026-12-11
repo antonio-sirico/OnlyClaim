@@ -15,6 +15,9 @@ public class Claim implements Serializable {
     @Serial
     private static final long serialVersionUID = 1L;
 
+    /** Tutte le flag gestite dal plugin. */
+    public static final List<String> FLAGS = List.of("tnt", "interact", "block-break", "block-place", "pvp");
+
     private final UUID owner;
     private String name;
     private final String worldName;

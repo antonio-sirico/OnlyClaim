@@ -1,5 +1,6 @@
 package me.siryq.onlyclaim;
 
+import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
@@ -7,6 +8,9 @@ import java.io.*;
 import java.util.*;
 
 public class ClaimManager {
+
+    /** Valore usato nel config.yml per indicare "nessun limite". */
+    public static final int UNLIMITED = -1;
 
     private final OnlyClaim plugin;
     private List<Claim> claims;
@@ -52,7 +56,48 @@ public class ClaimManager {
             plugin.getLogger().severe("Impossibile leggere claims.dat. Il file potrebbe essere corrotto.");
             this.claims = new ArrayList<>();
         }
+
+        fixDuplicateNames();
     }
+
+    /**
+     * Migrazione: le versioni precedenti chiamavano tutti i sottoclaim "Sottoclaim".
+     * Ogni nome duplicato viene rinominato con un nome univoco, così /oc flag, /oc delete
+     * e /oc home possono raggiungerli.
+     */
+    private void fixDuplicateNames() {
+        // I nomi devono essere unici solo tra i claim dello STESSO proprietario
+        Map<UUID, Set<String>> seenByOwner = new HashMap<>();
+        int renamed = 0;
+
+        for (Claim main : claims) {
+            Set<String> seen = seenByOwner.computeIfAbsent(main.getOwner(), k -> new HashSet<>());
+            if (!seen.add(main.getName().toLowerCase())) {
+                main.setName(generateUniqueName(main.getName(), seen));
+                seen.add(main.getName().toLowerCase());
+                renamed++;
+            }
+        }
+        for (Claim main : claims) {
+            Set<String> seen = seenByOwner.get(main.getOwner());
+            for (Claim sub : main.getSubClaims()) {
+                if (!seen.add(sub.getName().toLowerCase())) {
+                    sub.setName(generateUniqueName(buildSubClaimBaseName(main), seen));
+                    seen.add(sub.getName().toLowerCase());
+                    renamed++;
+                }
+            }
+        }
+
+        if (renamed > 0) {
+            plugin.getLogger().info("Rinominati " + renamed + " territori/sottoclaim con nome duplicato.");
+            saveClaims();
+        }
+    }
+
+    // =====================================================================
+    // RICERCA
+    // =====================================================================
 
     public Claim getClaimAt(Location loc) {
         for (Claim claim : claims) {
@@ -86,6 +131,102 @@ public class ClaimManager {
         return false;
     }
 
+    /**
+     * Cerca un territorio o sottoclaim per nome tra quelli di UN proprietario.
+     */
+    public Claim findOwnedClaim(UUID owner, String name) {
+        for (Claim main : claims) {
+            if (!main.getOwner().equals(owner)) continue;
+            if (main.getName().equalsIgnoreCase(name)) return main;
+            for (Claim sub : main.getSubClaims()) {
+                if (sub.getName().equalsIgnoreCase(name)) return sub;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * UUID di un proprietario di claim a partire dal suo nome (solo tra chi possiede claim).
+     */
+    public UUID findOwnerByName(String ownerName) {
+        for (Claim main : claims) {
+            String name = getOwnerName(main.getOwner());
+            if (name != null && name.equalsIgnoreCase(ownerName)) return main.getOwner();
+        }
+        return null;
+    }
+
+    public String getOwnerName(UUID owner) {
+        return Bukkit.getOfflinePlayer(owner).getName();
+    }
+
+    /**
+     * Nomi dei giocatori che possiedono almeno un claim (escluso 'exclude'), per il tab-complete degli admin.
+     */
+    public List<String> getOwnerNames(UUID exclude) {
+        Set<String> names = new LinkedHashSet<>();
+        for (Claim main : claims) {
+            if (main.getOwner().equals(exclude)) continue;
+            String name = getOwnerName(main.getOwner());
+            if (name != null) names.add(name);
+        }
+        return new ArrayList<>(names);
+    }
+
+    /**
+     * Nomi di tutti i territori e sottoclaim di un proprietario.
+     */
+    public List<String> getClaimNames(UUID owner) {
+        List<String> names = new ArrayList<>();
+        for (Claim main : claims) {
+            if (!main.getOwner().equals(owner)) continue;
+            names.add(main.getName());
+            for (Claim sub : main.getSubClaims()) names.add(sub.getName());
+        }
+        return names;
+    }
+
+    /**
+     * true se il proprietario ha già un territorio O un sottoclaim con questo nome.
+     */
+    public boolean exists(UUID owner, String name) {
+        return findOwnedClaim(owner, name) != null;
+    }
+
+    /**
+     * Restituisce il nome base se libero per quel proprietario, altrimenti base_1, base_2, ...
+     */
+    public String generateUniqueName(UUID owner, String base) {
+        String name = base;
+        int count = 1;
+        while (exists(owner, name)) {
+            name = base + "_" + count++;
+        }
+        return name;
+    }
+
+    private String generateUniqueName(String base, Set<String> taken) {
+        String name = base;
+        int count = 1;
+        while (taken.contains(name.toLowerCase())) {
+            name = base + "_" + count++;
+        }
+        return name;
+    }
+
+    /**
+     * Nome base per un nuovo sottoclaim, dal formato in lingua (es. "Casa_SUB").
+     */
+    public String buildSubClaimBaseName(Claim parent) {
+        String format = plugin.getConfigManager().getMessageRaw("default-subclaim-name-format");
+        if (format.isEmpty()) format = "{parent}_SUB";
+        return format.replace("{parent}", parent.getName());
+    }
+
+    // =====================================================================
+    // MODIFICA
+    // =====================================================================
+
     public void addClaim(Claim claim) {
         this.claims.add(claim);
         saveClaims();
@@ -103,18 +244,79 @@ public class ClaimManager {
         }
     }
 
-    public Claim getClaimByName(String name) {
-        for (Claim claim : claims) {
-            if (claim.getName().equalsIgnoreCase(name)) return claim;
-            for (Claim sub : claim.getSubClaims()) {
-                if (sub.getName().equalsIgnoreCase(name)) return sub;
-            }
+    // =====================================================================
+    // LIMITI DEI GRUPPI
+    // =====================================================================
+
+    /**
+     * Legge un limite numerico dai gruppi del config.yml.
+     * Vince il valore più alto tra i gruppi di cui il player ha il permesso;
+     * -1 (in un qualsiasi gruppo) o il permesso admin = nessun limite.
+     *
+     * @param fallback valore usato se il player non appartiene a nessun gruppo
+     */
+    private int getGroupLimit(Player player, String key, int fallback) {
+        if (plugin.getConfigManager().isAdmin(player)) return UNLIMITED;
+
+        ConfigurationSection groups = plugin.getConfig().getConfigurationSection("groups");
+        if (groups == null) return fallback;
+
+        int max = 0;
+        boolean matched = false;
+
+        for (String group : groups.getKeys(false)) {
+            String perm = groups.getString(group + ".permission");
+            if (perm == null || !player.hasPermission(perm)) continue;
+
+            matched = true;
+            int value = groups.getInt(group + "." + key, 0);
+            if (value == UNLIMITED) return UNLIMITED;
+            max = Math.max(max, value);
         }
-        return null;
+
+        return matched ? max : fallback;
     }
 
-    public boolean exists(String name) {
-        return claims.stream().anyMatch(c -> c.getName().equalsIgnoreCase(name));
+    public int getMaxChunksForPlayer(Player player) {
+        return getGroupLimit(player, "max-chunks", 4);
+    }
+
+    public int getMaxClaimsForPlayer(Player player) {
+        return getGroupLimit(player, "max-claims", 1);
+    }
+
+    /**
+     * true se ALMENO uno dei gruppi del player permette i sottoclaim.
+     */
+    public boolean canCreateSubClaims(Player player) {
+        if (plugin.getConfigManager().isAdmin(player)) return true;
+
+        ConfigurationSection groups = plugin.getConfig().getConfigurationSection("groups");
+        if (groups == null) return false;
+
+        for (String group : groups.getKeys(false)) {
+            String perm = groups.getString(group + ".permission");
+            if (perm != null && player.hasPermission(perm) && groups.getBoolean(group + ".allow-subclaims", false)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public int getMaxSubClaimsForPlayer(Player player) {
+        return getGroupLimit(player, "max-subclaims", 0);
+    }
+
+    /**
+     * Numero di territori principali posseduti dal giocatore.
+     */
+    public int getClaimCount(UUID ownerUUID) {
+        return (int) claims.stream().filter(c -> c.getOwner().equals(ownerUUID)).count();
+    }
+
+    public boolean canCreateMoreClaims(Player player) {
+        int max = getMaxClaimsForPlayer(player);
+        return max == UNLIMITED || getClaimCount(player.getUniqueId()) < max;
     }
 
     /**
@@ -122,35 +324,9 @@ public class ClaimManager {
      */
     public int getTotalUsedArea(UUID ownerUUID) {
         return claims.stream()
-                .filter(c -> c.getOwner().equals(ownerUUID) && !c.isSubClaim())
+                .filter(c -> c.getOwner().equals(ownerUUID))
                 .mapToInt(Claim::getArea)
                 .sum();
-    }
-
-    /**
-     * Restituisce il numero massimo di chunk permessi.
-     */
-    public int getMaxChunksForPlayer(Player player) {
-        String adminPerm = plugin.getConfig().getString("admin-permission", "onlyclaim.admin");
-        if (player.hasPermission(adminPerm)) return -1;
-
-        ConfigurationSection groups = plugin.getConfig().getConfigurationSection("groups");
-        if (groups == null) return 4;
-
-        int max = 0;
-        boolean hasInfinite = false;
-
-        for (String key : groups.getKeys(false)) {
-            String perm = groups.getString(key + ".permission");
-            if (perm != null && player.hasPermission(perm)) {
-                int chunks = groups.getInt(key + ".max-chunks", 0);
-                if (chunks == -1) hasInfinite = true;
-                if (chunks > max) max = chunks;
-            }
-        }
-
-        if (hasInfinite) return -1;
-        return (max == 0) ? 4 : max;
     }
 
     /**
@@ -158,7 +334,7 @@ public class ClaimManager {
      */
     public boolean canClaimMore(Player player, int areaRichiesta) {
         int maxChunks = getMaxChunksForPlayer(player);
-        if (maxChunks == -1) return true;
+        if (maxChunks == UNLIMITED) return true;
 
         int maxBlocksAllowed = maxChunks * 256;
         int currentArea = getTotalUsedArea(player.getUniqueId());

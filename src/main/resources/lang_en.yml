@@ -13,8 +13,9 @@ only-players: "&cOnly players can use this command."
 cannot-build: "&cYou can't build in this claim!"
 area-overlapping: "&cThis area overlaps an existing claim!"
 hotbar-full: "&cYour hotbar is full! Free up a slot to receive the tool."
-claim-already-exists: "&cA claim with this name already exists!"
+claim-already-exists: "&cYou already have a claim with this name!"
 claim-not-found: "&cNo claim found with this name."
+max-claims-reached: "&cYou have reached the maximum number of claims (&f{max}&c)."
 plugin-reloaded: "&fConfiguration and language reloaded successfully!"
 
 # ------------------------------------------
@@ -106,8 +107,10 @@ rtp-subtitle: "&7You are now in the wilderness!"
 # ------------------------------------------
 create-usage: "&cUsage: /oc create <name>"
 delete-usage: "&cUsage: /oc delete <name> (or stand inside it)"
+delete-not-yours: "&cThis claim is not yours! Use &f/oc delete <player> <name>&c."
 rename-usage: "&cUsage: /oc rename <newName>"
-flag-usage: "&eUsage: &f/oc flag <name> <flag> <true|false>"
+flag-usage: "&eUsage: &f/oc flag [name] <flag> <true|false> &7(no name: the claim you are standing in)"
+flag-invalid: "&cInvalid flag! Use: &f{flags}"
 flag-updated: "&aFlag &e{flag} &aset to &e{value} &afor claim &b{name}&a."
 flag-changed: "&eFlag {flag} set to {value}."
 
@@ -119,6 +122,8 @@ no-subclaim-permission: "&cYou don't have permission to create subclaims."
 max-subclaims-reached: "&cYou have reached the maximum number of subclaims."
 not-in-your-claim: "&cYou must be inside one of YOUR claims to do that!"
 subclaim-out-of-bounds: "&cThe subclaim must be inside the main claim!"
+# Automatic name when using /oc subclaim without a name ({parent} = main claim)
+default-subclaim-name-format: "{parent}_SUB"
 
 # ------------------------------------------
 # Help Menu (Commands)
@@ -130,7 +135,7 @@ help-confirm: " &b/oc confirm &7- Create with an automatic name"
 help-delete: " &b/oc delete <name> &7- Delete a claim"
 help-list: " &b/oc list &7- Open your claims menu"
 help-home: " &b/oc home <name> &7- Teleport to a claim"
-help-subclaim: " &b/oc subclaim &7- Create a subclaim in the area"
+help-subclaim: " &b/oc subclaim [name] &7- Create a subclaim in the area"
 help-rename: " &b/oc rename <name> &7- Rename the current claim"
 help-view: " &b/oc view [name] &7- Show claim borders"
 help-rtp: " &b/oc rtp &7- Random teleport"

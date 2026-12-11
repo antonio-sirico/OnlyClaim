@@ -138,7 +138,8 @@ public class GUIManager implements org.bukkit.event.Listener {
 
             if (type == Material.GRASS_BLOCK) {
                 String claimName = ChatColor.stripColor(event.getCurrentItem().getItemMeta().getDisplayName());
-                Claim parent = plugin.getClaimManager().getClaimByName(claimName);
+                // La GUI mostra solo i claim del giocatore: si cerca tra i suoi
+                Claim parent = plugin.getClaimManager().findOwnedClaim(player.getUniqueId(), claimName);
                 if (parent != null) openSubClaimsMenu(player, parent);
             }
             else if (type == Material.BARRIER) {

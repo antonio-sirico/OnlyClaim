@@ -181,7 +181,7 @@ public class ProtectionListener implements Listener {
             // Esplosioni (creeper, TNT) su armor stand / item frame dentro un claim
             if (isExplosionCause(event.getCause()) && (victim instanceof ArmorStand || victim instanceof Hanging)) {
                 Claim claim = plugin.getClaimManager().getClaimAt(victim.getLocation());
-                if (claim != null && !claim.getFlag("tnt", false)) event.setCancelled(true);
+                if (claim != null && !isFlagEnabled(claim, "tnt")) event.setCancelled(true);
             }
             return;
         }
@@ -245,7 +245,7 @@ public class ProtectionListener implements Listener {
         if (claim == null) return;
 
         switch (event.getCause()) {
-            case EXPLOSION -> { if (!claim.getFlag("tnt", false)) event.setCancelled(true); }
+            case EXPLOSION -> { if (!isFlagEnabled(claim, "tnt")) event.setCancelled(true); }
             case ENTITY -> event.setCancelled(true); // mob o proiettili non di player
             default -> { /* PHYSICS / OBSTRUCTION: il blocco di supporto è sparito, lasciamo fare */ }
         }
@@ -364,7 +364,7 @@ public class ProtectionListener implements Listener {
     private void filterExplosion(List<Block> blocks) {
         blocks.removeIf(block -> {
             Claim claim = plugin.getClaimManager().getClaimAt(block.getLocation());
-            return claim != null && !claim.getFlag("tnt", false);
+            return claim != null && !isFlagEnabled(claim, "tnt");
         });
     }
 
@@ -423,7 +423,7 @@ public class ProtectionListener implements Listener {
      * Metodo di controllo permessi centralizzato.
      */
     private boolean canDoAction(Player player, Location loc, String flag) {
-        if (player.hasPermission("onlyclaim.admin")) return true;
+        if (plugin.getConfigManager().isAdmin(player)) return true;
 
         Claim claim = plugin.getClaimManager().getClaimAt(loc);
         if (claim == null) return true;
@@ -432,12 +432,20 @@ public class ProtectionListener implements Listener {
         if (claim.getOwner().equals(player.getUniqueId())) return true;
 
         // Controlla se la flag specifica è stata abilitata per i visitatori
-        return claim.getFlag(flag, false);
+        return isFlagEnabled(claim, flag);
+    }
+
+    /**
+     * Valore della flag nel claim; se il claim non l'ha mai impostata con /oc flag
+     * si usa il valore di default-flags del config.yml.
+     */
+    private boolean isFlagEnabled(Claim claim, String flag) {
+        return claim.getFlag(flag, plugin.getConfigManager().getDefaultFlag(flag));
     }
 
     private boolean isPvpAllowed(Location loc) {
         Claim claim = plugin.getClaimManager().getClaimAt(loc);
-        return claim == null || claim.getFlag("pvp", false);
+        return claim == null || isFlagEnabled(claim, "pvp");
     }
 
     /**

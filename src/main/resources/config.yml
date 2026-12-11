@@ -10,8 +10,9 @@ language: 'it'
 # ------------------------------------------
 # Impostazioni di Default per i Claim
 # ------------------------------------------
-# Queste flag vengono applicate ogni volta che un giocatore crea un territorio.
-# true = permesso | false = negato
+# Valori usati per ogni territorio/sottoclaim che NON ha impostato la flag con /oc flag.
+# Modificandoli (e facendo /oc reload) cambiano anche i claim già esistenti che usano il default.
+# true = permesso ai visitatori | false = negato (il proprietario può sempre fare tutto)
 default-flags:
   tnt: false
   block-break: false
@@ -27,8 +28,9 @@ default-flags:
 # e verificherà se rientra nel budget di chunk del giocatore.
 #
 # Se un giocatore ha più permessi, verrà considerato il valore più alto.
-
-# ... (resto del config precedente)
+# Usa -1 per "nessun limite" (max-chunks, max-claims, max-subclaims).
+# I sottoclaim sono permessi se ALMENO uno dei gruppi del giocatore ha allow-subclaims: true.
+# Chi ha il permesso admin (admin-permission) non ha limiti.
 
 groups:
   default:

@@ -8,7 +8,6 @@ import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.command.TabCompleter;
-import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -49,7 +48,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             case "create" -> createNamedClaim(player, args);
             case "confirm" -> confirmClaim(player);
             case "delete", "remove" -> deleteClaimByName(player, args);
-            case "subclaim" -> confirmSubClaim(player);
+            case "subclaim" -> confirmSubClaim(player, args);
             case "view" -> viewClaim(player, args);
             case "rename" -> renameClaim(player, args);
             case "help" -> sendHelp(player);
@@ -91,26 +90,98 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             return filterTabs(subCommands, args[0]);
         }
 
-        if (args.length == 2) {
-            if (List.of("delete", "remove", "rename", "flag").contains(args[0].toLowerCase())) {
-                List<String> claimNames = plugin.getClaimManager().getAllClaims().stream()
-                        .filter(c -> c.getOwner().equals(player.getUniqueId()) || player.hasPermission("onlyclaim.admin"))
-                        .map(Claim::getName)
-                        .collect(Collectors.toList());
-                return filterTabs(claimNames, args[1]);
-            }
-        }
+        String sub = args[0].toLowerCase();
 
-        if (args[0].equalsIgnoreCase("flag")) {
+        ClaimManager cm = plugin.getClaimManager();
+        boolean admin = plugin.getConfigManager().isAdmin(player);
+        List<String> ownNames = cm.getClaimNames(player.getUniqueId());
+        List<String> bool = List.of("true", "false");
+
+        // /oc flag <flag> <valore>                        (claim in cui ti trovi)
+        // /oc flag <nome> <flag> <valore>                 (tuo claim)
+        // /oc flag <giocatore> <nome> <flag> <valore>     (claim di un altro, solo admin)
+        if (sub.equals("flag")) {
+            if (args.length == 2) {
+                List<String> options = new ArrayList<>(Claim.FLAGS);
+                options.addAll(ownNames);
+                if (admin) options.addAll(cm.getOwnerNames(player.getUniqueId()));
+                return filterTabs(options, args[1]);
+            }
+            String first = args[1];
+            boolean flagFirst = Claim.FLAGS.contains(first.toLowerCase());
+            boolean ownClaim = !flagFirst && containsIgnoreCase(ownNames, first);
+            UUID otherOwner = (!flagFirst && !ownClaim && admin) ? cm.findOwnerByName(first) : null;
+
             if (args.length == 3) {
-                return filterTabs(List.of("tnt", "interact", "block-break", "block-place", "pvp"), args[2]);
+                if (flagFirst) return filterTabs(bool, args[2]);
+                if (ownClaim) return filterTabs(Claim.FLAGS, args[2]);
+                if (otherOwner != null) return filterTabs(cm.getClaimNames(otherOwner), args[2]);
             }
             if (args.length == 4) {
-                return filterTabs(List.of("true", "false"), args[3]);
+                if (ownClaim) return filterTabs(bool, args[3]);
+                if (otherOwner != null) return filterTabs(Claim.FLAGS, args[3]);
+            }
+            if (args.length == 5 && otherOwner != null) {
+                return filterTabs(bool, args[4]);
+            }
+            return new ArrayList<>();
+        }
+
+        // /oc <comando> <nome>  oppure  /oc <comando> <giocatore> <nome> (solo admin)
+        if (List.of("delete", "remove", "home", "tp", "view").contains(sub)) {
+            if (args.length == 2) {
+                List<String> options = new ArrayList<>(ownNames);
+                if (admin) options.addAll(cm.getOwnerNames(player.getUniqueId()));
+                return filterTabs(options, args[1]);
+            }
+            if (args.length == 3 && admin) {
+                UUID owner = cm.findOwnerByName(args[1]);
+                if (owner != null) return filterTabs(cm.getClaimNames(owner), args[2]);
             }
         }
 
         return new ArrayList<>();
+    }
+
+    /**
+     * /oc <comando> <nome>              -> proprio claim
+     * /oc <comando> <giocatore> <nome>  -> claim di un altro giocatore (solo admin)
+     */
+    private Claim findClaimFromArgs(Player player, String[] args) {
+        return args.length >= 3
+                ? findClaim(player, args[1], args[2])
+                : findClaim(player, null, args[1]);
+    }
+
+    private boolean containsIgnoreCase(List<String> list, String value) {
+        return list.stream().anyMatch(s -> s.equalsIgnoreCase(value));
+    }
+
+    /**
+     * Trova un claim per nome.
+     * - ownerName null (o il proprio nome): SOLO tra i claim del giocatore, anche se è admin.
+     * - ownerName di un altro giocatore: claim di quel giocatore (solo admin).
+     * Invia già il messaggio d'errore e restituisce null se non trovato o non permesso.
+     */
+    private Claim findClaim(Player player, String ownerName, String claimName) {
+        ClaimManager cm = plugin.getClaimManager();
+        UUID owner;
+
+        if (ownerName == null || ownerName.equalsIgnoreCase(player.getName())) {
+            owner = player.getUniqueId();
+        } else {
+            if (!plugin.getConfigManager().isAdmin(player)) {
+                player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
+                return null;
+            }
+            owner = cm.findOwnerByName(ownerName);
+        }
+
+        Claim claim = owner == null ? null : cm.findOwnedClaim(owner, claimName);
+        if (claim == null) {
+            player.sendMessage(plugin.getConfigManager().getMessage("claim-not-found"));
+        }
+        return claim;
     }
 
     private List<String> filterTabs(List<String> list, String input) {
@@ -119,31 +190,56 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
                 .collect(Collectors.toList());
     }
 
+    /**
+     * /oc flag <flag> <true|false>                     -> claim/sottoclaim in cui si trova il giocatore
+     * /oc flag <nome> <flag> <true|false>              -> proprio claim/sottoclaim
+     * /oc flag <giocatore> <nome> <flag> <true|false>  -> claim di un altro giocatore (solo admin)
+     */
     private void setClaimFlag(Player player, String[] args) {
-        if (args.length < 4) {
+        Claim claim;
+        String flagArg;
+        String valueArg;
+
+        if (args.length == 3) {
+            claim = plugin.getClaimManager().getClaimAt(player.getLocation());
+            if (claim == null) {
+                player.sendMessage(plugin.getConfigManager().getMessage("not-in-any-claim"));
+                return;
+            }
+            flagArg = args[1];
+            valueArg = args[2];
+        } else if (args.length == 4) {
+            claim = findClaim(player, null, args[1]);
+            if (claim == null) return;
+            flagArg = args[2];
+            valueArg = args[3];
+        } else if (args.length >= 5) {
+            claim = findClaim(player, args[1], args[2]);
+            if (claim == null) return;
+            flagArg = args[3];
+            valueArg = args[4];
+        } else {
             player.sendMessage(plugin.getConfigManager().getMessage("flag-usage"));
             return;
         }
 
-        Claim claim = plugin.getClaimManager().getClaimByName(args[1]);
-        if (claim == null) {
-            player.sendMessage(plugin.getConfigManager().getMessage("claim-not-found"));
-            return;
-        }
-
-        if (!claim.getOwner().equals(player.getUniqueId()) && !player.hasPermission("onlyclaim.admin")) {
+        if (!claim.getOwner().equals(player.getUniqueId()) && !plugin.getConfigManager().isAdmin(player)) {
             player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
             return;
         }
 
-        String flag = args[2].toLowerCase();
-        boolean value = Boolean.parseBoolean(args[3]);
-
-        List<String> validFlags = List.of("tnt", "interact", "block-break", "block-place", "pvp");
-        if (!validFlags.contains(flag)) {
-            player.sendMessage("§cFlag non valida! Usa: tnt, interact, block-break, block-place, pvp");
+        String flag = flagArg.toLowerCase();
+        if (!Claim.FLAGS.contains(flag)) {
+            player.sendMessage(plugin.getConfigManager().getMessage("flag-invalid")
+                    .replace("{flags}", String.join(", ", Claim.FLAGS)));
             return;
         }
+
+        if (!valueArg.equalsIgnoreCase("true") && !valueArg.equalsIgnoreCase("false")) {
+            player.sendMessage(plugin.getConfigManager().getMessage("flag-usage"));
+            return;
+        }
+        boolean value = Boolean.parseBoolean(valueArg);
 
         claim.setFlag(flag, value);
         plugin.getClaimManager().saveClaims();
@@ -162,10 +258,12 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             return;
         }
         String customName = args[1];
-        if (plugin.getClaimManager().exists(customName)) {
+        if (plugin.getClaimManager().exists(player.getUniqueId(), customName)) {
             player.sendMessage(plugin.getConfigManager().getMessage("claim-already-exists"));
             return;
         }
+
+        if (!checkMaxClaims(player)) return;
 
         plugin.setPendingName(player.getUniqueId(), customName);
         giveClaimTool(player);
@@ -180,15 +278,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 
         if (finalName == null) {
             String format = plugin.getConfigManager().getMessageRaw("default-claim-name-format");
-            String baseName = format.replace("{player}", player.getName());
-
-            finalName = baseName;
-            int count = 1;
-
-            while (plugin.getClaimManager().exists(finalName)) {
-                finalName = baseName + "_" + count;
-                count++;
-            }
+            finalName = plugin.getClaimManager().generateUniqueName(player.getUniqueId(), format.replace("{player}", player.getName()));
         }
 
         processClaimCreation(player, finalName);
@@ -210,9 +300,18 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             return;
         }
 
+        // Il nome potrebbe essere stato usato nel frattempo per un altro claim del giocatore
+        if (plugin.getClaimManager().exists(player.getUniqueId(), name)) {
+            player.sendMessage(plugin.getConfigManager().getMessage("claim-already-exists"));
+            plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
+            return;
+        }
+
+        if (!checkMaxClaims(player)) return;
+
         int area = calculateArea(selection[0], selection[1]);
         if (!plugin.getClaimManager().canClaimMore(player, area)) {
-            String maxBlocks = String.valueOf(getPlayerMaxChunks(player) * 256);
+            String maxBlocks = String.valueOf(plugin.getClaimManager().getMaxChunksForPlayer(player) * 256);
             String title = plugin.getConfigManager().getMessageRaw("limit-exceeded");
             String sub = plugin.getConfigManager().getMessageRaw("limit-exceeded-sub").replace("{max}", maxBlocks);
 
@@ -245,16 +344,20 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
                 player.sendMessage(plugin.getConfigManager().getMessage("delete-usage"));
                 return;
             }
+            // Senza nome si cancellano solo i propri claim, anche da admin:
+            // per quelli altrui serve /oc delete <giocatore> <nome>
+            if (!targetClaim.getOwner().equals(player.getUniqueId())) {
+                // Solo l'admin può usare la forma con il giocatore: agli altri basta "nessun permesso"
+                String key = plugin.getConfigManager().isAdmin(player) ? "delete-not-yours" : "no-permission";
+                player.sendMessage(plugin.getConfigManager().getMessage(key));
+                return;
+            }
         } else {
-            targetClaim = plugin.getClaimManager().getClaimByName(args[1]);
+            targetClaim = findClaimFromArgs(player, args);
+            if (targetClaim == null) return;
         }
 
-        if (targetClaim == null) {
-            player.sendMessage(plugin.getConfigManager().getMessage("claim-not-found"));
-            return;
-        }
-
-        if (!targetClaim.getOwner().equals(player.getUniqueId()) && !player.hasPermission("onlyclaim.admin")) {
+        if (!targetClaim.getOwner().equals(player.getUniqueId()) && !plugin.getConfigManager().isAdmin(player)) {
             player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
             return;
         }
@@ -270,13 +373,13 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         Claim claim;
         if (args.length < 2) {
             claim = plugin.getClaimManager().getClaimAt(player.getLocation());
+            if (claim == null) {
+                player.sendMessage(plugin.getConfigManager().getMessage("not-in-any-claim"));
+                return;
+            }
         } else {
-            claim = plugin.getClaimManager().getClaimByName(args[1]);
-        }
-
-        if (claim == null) {
-            player.sendMessage(plugin.getConfigManager().getMessage("claim-not-found"));
-            return;
+            claim = findClaimFromArgs(player, args);
+            if (claim == null) return;
         }
 
         // Visualizzazione (Particle)
@@ -293,16 +396,13 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             return;
         }
 
-        Claim claim = plugin.getClaimManager().getClaimByName(args[1]);
-        if (claim == null) {
-            player.sendMessage(plugin.getConfigManager().getMessage("claim-not-found"));
-            return;
-        }
+        Claim claim = findClaimFromArgs(player, args);
+        if (claim == null) return;
 
         // Serve il permesso del tipo di claim E bisogna esserne il proprietario (o admin)
         String perm = claim.isSubClaim() ? "onlyclaim.tp.subclaim" : "onlyclaim.tp.claim";
         boolean isOwner = claim.getOwner().equals(player.getUniqueId());
-        if (!player.hasPermission(perm) || (!isOwner && !player.hasPermission("onlyclaim.admin"))) {
+        if (!player.hasPermission(perm) || (!isOwner && !plugin.getConfigManager().isAdmin(player))) {
             player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
             return;
         }
@@ -347,7 +447,10 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
     }
 
     @SuppressWarnings("deprecation")
-    private void confirmSubClaim(Player player) {
+    /**
+     * /oc subclaim [nome] - se il nome manca viene generato dal formato in lingua (es. Casa_SUB, Casa_SUB_1...).
+     */
+    private void confirmSubClaim(Player player, String[] args) {
         Location[] selection = plugin.getSelection(player.getUniqueId());
         if (selection == null || selection[0] == null || selection[1] == null) {
             player.sendMessage(plugin.getConfigManager().getMessage("select-points-first"));
@@ -361,7 +464,13 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             return;
         }
 
-        if (!checkSubClaimLimits(player, parentClaim)) {
+        if (!plugin.getClaimManager().canCreateSubClaims(player)) {
+            player.sendMessage(plugin.getConfigManager().getMessage("no-subclaim-permission"));
+            return;
+        }
+
+        int maxSubs = plugin.getClaimManager().getMaxSubClaimsForPlayer(player);
+        if (maxSubs != ClaimManager.UNLIMITED && parentClaim.getSubClaims().size() >= maxSubs) {
             player.sendMessage(plugin.getConfigManager().getMessage("max-subclaims-reached"));
             return;
         }
@@ -371,7 +480,18 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             return;
         }
 
-        Claim subClaim = new Claim(player.getUniqueId(), "Sottoclaim", selection[0], selection[1], true);
+        String subName;
+        if (args.length >= 2) {
+            subName = args[1];
+            if (plugin.getClaimManager().exists(player.getUniqueId(), subName)) {
+                player.sendMessage(plugin.getConfigManager().getMessage("claim-already-exists"));
+                return;
+            }
+        } else {
+            subName = plugin.getClaimManager().generateUniqueName(player.getUniqueId(), plugin.getClaimManager().buildSubClaimBaseName(parentClaim));
+        }
+
+        Claim subClaim = new Claim(player.getUniqueId(), subName, selection[0], selection[1], true);
 
         // Un sottoclaim non può sovrapporsi a un altro sottoclaim dello stesso territorio
         for (Claim existing : parentClaim.getSubClaims()) {
@@ -388,7 +508,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         }
         plugin.getClaimManager().saveClaims();
 
-        player.sendTitle(plugin.getConfigManager().getMessageRaw("subclaim-created"), "§7Area protetta", 10, 40, 10);
+        player.sendTitle(plugin.getConfigManager().getMessageRaw("subclaim-created"), "§f" + subName, 10, 40, 10);
         plugin.playSound(player, Sound.ENTITY_EXPERIENCE_ORB_PICKUP);
         removeClaimTool(player);
         plugin.clearSelection(player.getUniqueId());
@@ -401,8 +521,15 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         }
 
         Claim claim = plugin.getClaimManager().getClaimAt(player.getLocation());
-        if (claim == null || (!claim.getOwner().equals(player.getUniqueId()) && !player.hasPermission("onlyclaim.admin"))) {
+        if (claim == null || (!claim.getOwner().equals(player.getUniqueId()) && !plugin.getConfigManager().isAdmin(player))) {
             player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
+            return;
+        }
+
+        // Il nuovo nome non deve essere usato da un ALTRO territorio/sottoclaim dello stesso proprietario
+        Claim existing = plugin.getClaimManager().findOwnedClaim(claim.getOwner(), args[1]);
+        if (existing != null && existing != claim) {
+            player.sendMessage(plugin.getConfigManager().getMessage("claim-already-exists"));
             return;
         }
 
@@ -434,33 +561,16 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         return false;
     }
 
-    private boolean checkSubClaimLimits(Player player, Claim parent) {
-        ConfigurationSection groups = plugin.getConfig().getConfigurationSection("groups");
-        if (groups == null) return false;
-        int maxSub = 0;
-        boolean allowed = false;
-        for (String key : groups.getKeys(false)) {
-            String perm = groups.getString(key + ".permission");
-            if (perm != null && player.hasPermission(perm)) {
-                allowed = groups.getBoolean(key + ".allow-subclaims", false);
-                maxSub = Math.max(maxSub, groups.getInt(key + ".max-subclaims", 0));
-            }
-        }
-        return allowed && parent.getSubClaims().size() < maxSub;
-    }
+    /**
+     * Controlla il limite max-claims dei gruppi e avvisa il giocatore se è stato raggiunto.
+     */
+    private boolean checkMaxClaims(Player player) {
+        if (plugin.getClaimManager().canCreateMoreClaims(player)) return true;
 
-    private int getPlayerMaxChunks(Player player) {
-        ConfigurationSection groups = plugin.getConfig().getConfigurationSection("groups");
-        int max = 0;
-        if (groups != null) {
-            for (String key : groups.getKeys(false)) {
-                String perm = groups.getString(key + ".permission");
-                if (perm != null && player.hasPermission(perm)) {
-                    max = Math.max(max, groups.getInt(key + ".max-chunks"));
-                }
-            }
-        }
-        return max;
+        player.sendMessage(plugin.getConfigManager().getMessage("max-claims-reached")
+                .replace("{max}", String.valueOf(plugin.getClaimManager().getMaxClaimsForPlayer(player))));
+        plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
+        return false;
     }
 
     private int calculateArea(Location p1, Location p2) {

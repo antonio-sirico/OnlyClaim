@@ -1,6 +1,7 @@
 package me.siryq.onlyclaim;
 
 import org.bukkit.ChatColor;
+import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 
@@ -97,6 +98,25 @@ public class ConfigManager {
         plugin.reloadConfig();
         // Ricarica il file della lingua specifico
         loadLanguage();
+    }
+
+    /**
+     * Permesso admin definito in config.yml (admin-permission).
+     */
+    public String getAdminPermission() {
+        return plugin.getConfig().getString("admin-permission", "onlyclaim.admin");
+    }
+
+    public boolean isAdmin(CommandSender sender) {
+        return sender.hasPermission(getAdminPermission());
+    }
+
+    /**
+     * Valore di default di una flag (sezione default-flags del config.yml).
+     * Usato per tutti i claim che non hanno impostato quella flag con /oc flag.
+     */
+    public boolean getDefaultFlag(String flag) {
+        return plugin.getConfig().getBoolean("default-flags." + flag, false);
     }
 
     /**

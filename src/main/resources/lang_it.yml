@@ -13,8 +13,9 @@ only-players: "&cSolo i giocatori possono usare questo comando."
 cannot-build: "&cNon puoi costruire in questo territorio!"
 area-overlapping: "&cQuesta area si sovrappone a un claim esistente!"
 hotbar-full: "&cLa tua hotbar è piena! Libera uno slot per ricevere lo strumento."
-claim-already-exists: "&cEsiste già un territorio con questo nome!"
+claim-already-exists: "&cHai già un territorio con questo nome!"
 claim-not-found: "&cNessun territorio trovato con questo nome."
+max-claims-reached: "&cHai raggiunto il numero massimo di territori (&f{max}&c)."
 plugin-reloaded: "&fConfigurazione e Lingua ricaricate con successo!"
 
 # ------------------------------------------
@@ -106,8 +107,10 @@ rtp-subtitle: "&7Ti trovi ora in una zona selvaggia!"
 # ------------------------------------------
 create-usage: "&cUtilizzo: /oc create <nome>"
 delete-usage: "&cUtilizzo: /oc delete <nome> (o trovati all'interno)"
+delete-not-yours: "&cQuesto territorio non è tuo! Usa &f/oc delete <giocatore> <nome>&c."
 rename-usage: "&cUtilizzo: /oc rename <nuovoNome>"
-flag-usage: "&eUtilizzo: &f/oc flag <nome> <flag> <true|false>"
+flag-usage: "&eUtilizzo: &f/oc flag [nome] <flag> <true|false> &7(senza nome: il territorio in cui ti trovi)"
+flag-invalid: "&cFlag non valida! Usa: &f{flags}"
 flag-updated: "&aFlag &e{flag} &aimpostata su &e{value} &aper il claim &b{name}&a."
 flag-changed: "&eFlag {flag} impostato su {value}."
 
@@ -119,6 +122,8 @@ no-subclaim-permission: "&cNon hai il permesso di creare sottoclaim."
 max-subclaims-reached: "&cHai raggiunto il limite massimo di sottoclaim."
 not-in-your-claim: "&cDevi essere dentro un TUO territorio per farlo!"
 subclaim-out-of-bounds: "&cIl sottoclaim deve essere contenuto nel territorio principale!"
+# Nome automatico se si usa /oc subclaim senza nome ({parent} = territorio principale)
+default-subclaim-name-format: "{parent}_SUB"
 
 # ------------------------------------------
 # Menu di Aiuto (Comandi)
@@ -130,7 +135,7 @@ help-confirm: " &b/oc confirm &7- Crea con nome automatico"
 help-delete: " &b/oc delete <nome> &7- Elimina un territorio"
 help-list: " &b/oc list &7- Apri l'interfaccia dei tuoi territori"
 help-home: " &b/oc home <nome> &7- Teletrasportati al territorio"
-help-subclaim: " &b/oc subclaim &7- Crea un sottoclaim nell'area"
+help-subclaim: " &b/oc subclaim [nome] &7- Crea un sottoclaim nell'area"
 help-rename: " &b/oc rename <nome> &7- Rinomina il territorio attuale"
 help-view: " &b/oc view [nome] &7- Visualizza i confini"
 help-rtp: " &b/oc rtp &7- Teletrasporto casuale"
