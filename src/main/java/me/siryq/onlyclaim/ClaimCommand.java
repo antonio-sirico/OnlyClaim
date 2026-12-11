@@ -103,7 +103,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 
         if (args[0].equalsIgnoreCase("flag")) {
             if (args.length == 3) {
-                return filterTabs(List.of("tnt", "interact", "block-break", "block-place"), args[2]);
+                return filterTabs(List.of("tnt", "interact", "block-break", "block-place", "pvp"), args[2]);
             }
             if (args.length == 4) {
                 return filterTabs(List.of("true", "false"), args[3]);
@@ -139,9 +139,9 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         String flag = args[2].toLowerCase();
         boolean value = Boolean.parseBoolean(args[3]);
 
-        List<String> validFlags = List.of("tnt", "interact", "block-break", "block-place");
+        List<String> validFlags = List.of("tnt", "interact", "block-break", "block-place", "pvp");
         if (!validFlags.contains(flag)) {
-            player.sendMessage("§cFlag non valida! Usa: tnt, interact, block-break, block-place");
+            player.sendMessage("§cFlag non valida! Usa: tnt, interact, block-break, block-place, pvp");
             return;
         }
 
@@ -200,6 +200,12 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         Location[] selection = plugin.getSelection(player.getUniqueId());
         if (selection == null || selection[0] == null || selection[1] == null) {
             player.sendMessage(plugin.getConfigManager().getMessage("select-points-first"));
+            plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
+            return;
+        }
+
+        if (!isSameWorld(selection[0], selection[1])) {
+            player.sendMessage(plugin.getConfigManager().getMessage("selection-different-worlds"));
             plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
             return;
         }
@@ -293,16 +299,22 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             return;
         }
 
-        // Controllo permessi specifico
+        // Serve il permesso del tipo di claim E bisogna esserne il proprietario (o admin)
         String perm = claim.isSubClaim() ? "onlyclaim.tp.subclaim" : "onlyclaim.tp.claim";
-        if (!player.hasPermission(perm) && !claim.getOwner().equals(player.getUniqueId())) {
+        boolean isOwner = claim.getOwner().equals(player.getUniqueId());
+        if (!player.hasPermission(perm) || (!isOwner && !player.hasPermission("onlyclaim.admin"))) {
             player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
             return;
         }
 
-        // Teletrasporto al centro del claim (o potresti aggiungere un campo 'spawn' alla classe Claim)
-        Location center = claim.getCenter(player.getWorld());
-        player.teleport(center.add(0.5, 1, 0.5));
+        // Teletrasporto al centro del claim, nel mondo del claim (non in quello del giocatore)
+        org.bukkit.World world = claim.getWorld();
+        if (world == null) {
+            player.sendMessage(plugin.getConfigManager().getMessage("claim-not-found"));
+            return;
+        }
+        Location center = claim.getCenter(world);
+        player.teleport(center.add(0.5, 0, 0.5));
         player.sendMessage(plugin.getConfigManager().getMessage("teleported-to").replace("{name}", claim.getName()));
         plugin.playSound(player, Sound.ENTITY_ENDERMAN_TELEPORT);
     }
@@ -342,7 +354,8 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             return;
         }
 
-        Claim parentClaim = plugin.getClaimManager().getClaimAt(player.getLocation());
+        // Sempre il claim principale, anche se il giocatore si trova dentro un sottoclaim
+        Claim parentClaim = plugin.getClaimManager().getMainClaimAt(player.getLocation());
         if (parentClaim == null || !parentClaim.getOwner().equals(player.getUniqueId())) {
             player.sendMessage(plugin.getConfigManager().getMessage("not-in-your-claim"));
             return;
@@ -359,7 +372,20 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         }
 
         Claim subClaim = new Claim(player.getUniqueId(), "Sottoclaim", selection[0], selection[1], true);
-        parentClaim.addSubClaim(subClaim);
+
+        // Un sottoclaim non può sovrapporsi a un altro sottoclaim dello stesso territorio
+        for (Claim existing : parentClaim.getSubClaims()) {
+            if (existing.intersects(subClaim.getWorldName(), subClaim.getMinX(), subClaim.getMinZ(), subClaim.getMaxX(), subClaim.getMaxZ())) {
+                player.sendMessage(plugin.getConfigManager().getMessage("area-overlapping"));
+                plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
+                return;
+            }
+        }
+
+        if (!parentClaim.addSubClaim(subClaim)) {
+            player.sendMessage(plugin.getConfigManager().getMessage("not-in-your-claim"));
+            return;
+        }
         plugin.getClaimManager().saveClaims();
 
         player.sendTitle(plugin.getConfigManager().getMessageRaw("subclaim-created"), "§7Area protetta", 10, 40, 10);
@@ -441,8 +467,21 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         return (Math.abs(p1.getBlockX() - p2.getBlockX()) + 1) * (Math.abs(p1.getBlockZ() - p2.getBlockZ()) + 1);
     }
 
+    /**
+     * Controlla l'intersezione reale tra rettangoli (non solo gli angoli),
+     * così un claim non può contenere o attraversare un claim esistente.
+     */
     private boolean isAreaOverlapping(Location p1, Location p2) {
-        return plugin.getClaimManager().getClaimAt(p1) != null || plugin.getClaimManager().getClaimAt(p2) != null;
+        return plugin.getClaimManager().isOverlapping(
+                p1.getWorld().getName(),
+                Math.min(p1.getBlockX(), p2.getBlockX()),
+                Math.min(p1.getBlockZ(), p2.getBlockZ()),
+                Math.max(p1.getBlockX(), p2.getBlockX()),
+                Math.max(p1.getBlockZ(), p2.getBlockZ()));
+    }
+
+    private boolean isSameWorld(Location p1, Location p2) {
+        return p1.getWorld() != null && p1.getWorld().equals(p2.getWorld());
     }
 
     private void sendHelp(Player player) {

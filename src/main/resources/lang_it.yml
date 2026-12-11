@@ -55,6 +55,7 @@ tool-received: "&aHai ricevuto lo strumento di claim!"
 pos-1-set: "&aPosizione 1 impostata!"
 pos-2-set: "&aPosizione 2 impostata!"
 select-points-first: "&cDevi prima selezionare due punti con lo strumento!"
+selection-different-worlds: "&cI due punti devono trovarsi nello stesso mondo!"
 
 # ------------------------------------------
 # Creazione e Gestione Territori

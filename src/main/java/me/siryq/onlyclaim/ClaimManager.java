@@ -66,6 +66,26 @@ public class ClaimManager {
         return null;
     }
 
+    /**
+     * Restituisce sempre il claim PRINCIPALE in quella posizione (mai un sottoclaim).
+     */
+    public Claim getMainClaimAt(Location loc) {
+        for (Claim claim : claims) {
+            if (claim.contains(loc)) return claim;
+        }
+        return null;
+    }
+
+    /**
+     * Verifica se un rettangolo si sovrappone (anche parzialmente) a un claim principale esistente.
+     */
+    public boolean isOverlapping(String world, int minX, int minZ, int maxX, int maxZ) {
+        for (Claim claim : claims) {
+            if (claim.intersects(world, minX, minZ, maxX, maxZ)) return true;
+        }
+        return false;
+    }
+
     public void addClaim(Claim claim) {
         this.claims.add(claim);
         saveClaims();

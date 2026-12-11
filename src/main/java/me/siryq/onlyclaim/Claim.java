@@ -56,6 +56,15 @@ public class Claim implements Serializable {
     }
 
     /**
+     * Verifica se un rettangolo (stesso mondo) si sovrappone anche solo parzialmente a questo claim.
+     */
+    public boolean intersects(String world, int otherMinX, int otherMinZ, int otherMaxX, int otherMaxZ) {
+        if (!this.worldName.equals(world)) return false;
+        return otherMinX <= this.maxX && otherMaxX >= this.minX
+                && otherMinZ <= this.maxZ && otherMaxZ >= this.minZ;
+    }
+
+    /**
      * Calcola l'area 2D (superficie).
      */
     public int getArea() {
@@ -89,10 +98,13 @@ public class Claim implements Serializable {
         return subClaims;
     }
 
-    public void addSubClaim(Claim subClaim) {
-        if (!this.isSubClaim) {
-            this.subClaims.add(subClaim);
-        }
+    /**
+     * @return true se il sottoclaim è stato aggiunto, false se questo claim è a sua volta un sottoclaim.
+     */
+    public boolean addSubClaim(Claim subClaim) {
+        if (this.isSubClaim) return false;
+        this.subClaims.add(subClaim);
+        return true;
     }
 
     /**

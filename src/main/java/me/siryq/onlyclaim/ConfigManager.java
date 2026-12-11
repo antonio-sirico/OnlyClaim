@@ -5,10 +5,17 @@ import org.bukkit.configuration.file.FileConfiguration;
 import org.bukkit.configuration.file.YamlConfiguration;
 
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
 public class ConfigManager {
+
+    private static final String DEFAULT_LANG_FILE = "lang_it.yml";
 
     private final OnlyClaim plugin;
     private FileConfiguration langConfig;
@@ -34,11 +41,52 @@ public class ConfigManager {
         String fileName = "lang_" + langTag + ".yml";
         File langFile = new File(plugin.getDataFolder(), fileName);
 
+        // Lingua non inclusa nel jar e non creata a mano: si torna all'italiano
+        if (!langFile.exists() && plugin.getResource(fileName) == null) {
+            plugin.getLogger().warning("File di lingua '" + fileName + "' non trovato, uso lang_it.yml");
+            fileName = DEFAULT_LANG_FILE;
+            langFile = new File(plugin.getDataFolder(), fileName);
+        }
+
         if (!langFile.exists()) {
-            // Salva il file dalla cartella resources del plugin se presente
             plugin.saveResource(fileName, false);
         }
         langConfig = YamlConfiguration.loadConfiguration(langFile);
+
+        mergeMissingKeys(langFile, fileName);
+    }
+
+    /**
+     * Aggiunge al file di lingua sul server le chiavi nuove presenti nel jar
+     * (introdotte dagli aggiornamenti del plugin), senza toccare quelle già personalizzate.
+     */
+    private void mergeMissingKeys(File langFile, String fileName) {
+        InputStream resource = plugin.getResource(fileName);
+        if (resource == null) return;
+
+        YamlConfiguration defaults;
+        try (Reader reader = new InputStreamReader(resource, StandardCharsets.UTF_8)) {
+            defaults = YamlConfiguration.loadConfiguration(reader);
+        } catch (IOException e) {
+            plugin.getLogger().warning("Impossibile leggere il file di lingua di default: " + e.getMessage());
+            return;
+        }
+
+        List<String> added = new ArrayList<>();
+        for (String key : defaults.getKeys(true)) {
+            if (defaults.isConfigurationSection(key) || langConfig.contains(key)) continue;
+            langConfig.set(key, defaults.get(key));
+            added.add(key);
+        }
+
+        if (added.isEmpty()) return;
+
+        try {
+            langConfig.save(langFile);
+            plugin.getLogger().info("Aggiunte " + added.size() + " nuove chiavi a " + fileName + ": " + String.join(", ", added));
+        } catch (IOException e) {
+            plugin.getLogger().warning("Impossibile aggiornare " + fileName + ": " + e.getMessage());
+        }
     }
 
     /**

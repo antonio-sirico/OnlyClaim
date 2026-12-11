@@ -1,0 +1,137 @@
+# ==========================================
+# OnlyClaim - Language File (English)
+# ==========================================
+
+# Main prefix for chat messages
+prefix: "&b&lOnlyClaim &8»&r "
+
+# ------------------------------------------
+# Errors & Permissions
+# ------------------------------------------
+no-permission: "&cYou don't have permission to do that!"
+only-players: "&cOnly players can use this command."
+cannot-build: "&cYou can't build in this claim!"
+area-overlapping: "&cThis area overlaps an existing claim!"
+hotbar-full: "&cYour hotbar is full! Free up a slot to receive the tool."
+claim-already-exists: "&cA claim with this name already exists!"
+claim-not-found: "&cNo claim found with this name."
+plugin-reloaded: "&fConfiguration and language reloaded successfully!"
+
+# ------------------------------------------
+# GUI
+# ------------------------------------------
+gui-main-title: "&8&lYOUR CLAIMS"
+gui-sub-title: "&8Subclaims of: &b{parent}"
+
+# Claim items (Grass)
+gui-item-claim-name: "&a&l{name}"
+gui-item-claim-lore:
+  - "&7Size: &f{chunks} Chunks"
+  - "&7Subclaims: &b{subs}"
+  - "&7Total usage: &e{total_used}&8/&6{max_chunks}"
+  - ""
+  - "&eClick to manage subclaims"
+
+# Subclaim items (Dirt)
+gui-item-sub-name: "&6Subclaim &7({name})"
+gui-item-sub-lore:
+  - "&7Size: &f{chunks} Chunks"
+  - "&7Coordinates: &f{x}, {z}"
+  - ""
+  - "&eClick to view"
+
+# Navigation
+gui-nav-prev: "&7« Previous Page"
+gui-nav-next: "&7Next Page »"
+gui-nav-close: "&c&lCLOSE MENU"
+gui-nav-back: "&e&lBACK TO CLAIMS"
+
+# ------------------------------------------
+# Claim Tool
+# ------------------------------------------
+claim-tool-name: "&6&lCLAIMTOOL"
+claim-tool-lore: "&eSelect the area to protect\n&7Left click: &bPos 1\n&7Right click: &bPos 2"
+tool-received: "&aYou received the claim tool!"
+pos-1-set: "&aPosition 1 set!"
+pos-2-set: "&aPosition 2 set!"
+select-points-first: "&cYou must first select two points with the tool!"
+selection-different-worlds: "&cBoth points must be in the same world!"
+
+# ------------------------------------------
+# Claim Creation & Management
+# ------------------------------------------
+claim-created: "&a&lCREATED"
+claim-deleted: "&cThe claim &f{name} &chas been deleted successfully."
+limit-exceeded: "&cArea too large!"
+limit-exceeded-sub: "&7Limit: &f{max} &7total blocks."
+not-in-any-claim: "&cYou are not inside any claim!"
+viewing-claim: "&aShowing claim borders: &f{name}"
+view-stopped-exit: "&cView stopped: you left the claim."
+pending-name-set: "&eName set: &b{name}&e. Select the area and type &b/oc confirm&e."
+selection-summary:
+  - "&8&m---------------------------------"
+  - "&eArea selected for claim: &b{name}"
+  - "&eType &a/oc confirm &eto finish."
+  - "&8&m---------------------------------"
+default-claim-name-format: "{player}_CLAIM"
+claim-renamed: "&aClaim renamed to: &f{name}"
+
+# ------------------------------------------
+# Teleport (Home/TP)
+# ------------------------------------------
+home-usage: "&cUsage: /oc home <claimName>"
+teleported-to: "&aTeleported to claim: &f{name}"
+
+# ------------------------------------------
+# Movement Notifications (Enter/Exit)
+# ------------------------------------------
+enter-claim-title: "&b{name}"
+enter-claim-subtitle: "&7Owner: &f{owner}"
+exit-claim-title: "&eWilderness"
+exit-claim-subtitle: "&7You can build freely"
+unknown-player: "Unknown"
+
+# ------------------------------------------
+# RTP
+# ------------------------------------------
+rtp-prefix: "&5&lRTP&8»&r "
+rtp-searching: "{prefix}&e&oSearching for a safe location..."
+rtp-no-location: "{prefix}&cNo safe free location found. Try again!"
+rtp-cooldown-msg: "{prefix}&cWait &6{time}s &cbefore using RTP again."
+rtp-title: "&a&lRTP"
+rtp-subtitle: "&7You are now in the wilderness!"
+
+# ------------------------------------------
+# Command Usage & Flags
+# ------------------------------------------
+create-usage: "&cUsage: /oc create <name>"
+delete-usage: "&cUsage: /oc delete <name> (or stand inside it)"
+rename-usage: "&cUsage: /oc rename <newName>"
+flag-usage: "&eUsage: &f/oc flag <name> <flag> <true|false>"
+flag-updated: "&aFlag &e{flag} &aset to &e{value} &afor claim &b{name}&a."
+flag-changed: "&eFlag {flag} set to {value}."
+
+# ------------------------------------------
+# Subclaims
+# ------------------------------------------
+subclaim-created: "&b&lSUBCLAIM"
+no-subclaim-permission: "&cYou don't have permission to create subclaims."
+max-subclaims-reached: "&cYou have reached the maximum number of subclaims."
+not-in-your-claim: "&cYou must be inside one of YOUR claims to do that!"
+subclaim-out-of-bounds: "&cThe subclaim must be inside the main claim!"
+
+# ------------------------------------------
+# Help Menu (Commands)
+# ------------------------------------------
+help-header: "&8&m----------------&r &bOnlyClaim &8&m----------------"
+help-tool: " &b/oc &7- Get the selection tool"
+help-create: " &b/oc create <name> &7- Create a named claim"
+help-confirm: " &b/oc confirm &7- Create with an automatic name"
+help-delete: " &b/oc delete <name> &7- Delete a claim"
+help-list: " &b/oc list &7- Open your claims menu"
+help-home: " &b/oc home <name> &7- Teleport to a claim"
+help-subclaim: " &b/oc subclaim &7- Create a subclaim in the area"
+help-rename: " &b/oc rename <name> &7- Rename the current claim"
+help-view: " &b/oc view [name] &7- Show claim borders"
+help-rtp: " &b/oc rtp &7- Random teleport"
+help-reload: " &b/oc reload &7- Reload configuration (Admin)"

@@ -4,6 +4,7 @@
 
 # Lingua del plugin (corrisponde al file lang_XX.yml)
 # Se imposti 'it', il plugin cercherà 'lang_it.yml'
+# Lingue disponibili: it, en
 language: 'it'
 
 # ------------------------------------------
