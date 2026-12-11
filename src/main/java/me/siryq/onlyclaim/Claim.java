@@ -15,6 +15,13 @@ public class Claim implements Serializable {
     @Serial
     private static final long serialVersionUID = 1L;
 
+    /** Membro: può costruire, rompere e interagire come il proprietario (ma non gestire il claim). */
+    public static final String TRUST_MEMBER = "member";
+    /** Ospite: può solo interagire (porte, casse, leve...). */
+    public static final String TRUST_GUEST = "guest";
+    /** Solo nei sottoclaim: nessun accesso, anche se il giocatore è fidato nel claim principale. */
+    public static final String TRUST_NONE = "none";
+
     /** Tutte le flag gestite dal plugin. */
     public static final List<String> FLAGS = List.of("tnt", "interact", "block-break", "block-place", "pvp");
 
@@ -32,6 +39,14 @@ public class Claim implements Serializable {
     // Home impostata con /oc sethome (null = centro del claim). Campi aggiunti nella 1.7.0:
     // i claim salvati con le versioni precedenti li caricano come null.
     private Double homeX, homeY, homeZ;
+    /**
+     * Giocatori fidati: UUID -> livello (TRUST_MEMBER, TRUST_GUEST, oppure TRUST_NONE nei sottoclaim
+     * per togliere l'accesso ereditato dal claim principale). Null nei claim salvati prima della 1.8.0.
+     */
+    private Map<UUID, String> trusted;
+
+    /** Fondo della protezione (null = tutta l'altezza, come i claim creati prima della 1.8.0). */
+    private Integer minY;
     private Float homeYaw, homePitch;
 
     public Claim(UUID owner, String name, Location pos1, Location pos2, boolean isSubClaim) {
@@ -54,6 +69,13 @@ public class Claim implements Serializable {
      * Verifica se una posizione si trova nel claim (anche su mondi diversi).
      */
     public boolean contains(Location loc) {
+        if (!containsColumn(loc)) return false;
+        // Sotto il fondo del claim (se impostato) la zona è libera
+        return minY == null || loc.getBlockY() >= minY;
+    }
+
+    /** Come contains, ma ignorando l'altezza: true se la posizione è nella "colonna" del claim. */
+    public boolean containsColumn(Location loc) {
         if (!loc.getWorld().getName().equals(this.worldName)) return false;
 
         // Usiamo blockX per essere sicuri di prendere l'intero blocco
@@ -61,6 +83,38 @@ public class Claim implements Serializable {
         int z = loc.getBlockZ();
 
         return x >= minX && x <= maxX && z >= minZ && z <= maxZ;
+    }
+
+    // --- TRUST ---
+
+    /** Livello impostato direttamente su questo claim (null se non impostato). */
+    public String getTrustRaw(UUID player) {
+        return trusted == null ? null : trusted.get(player);
+    }
+
+    public void setTrust(UUID player, String level) {
+        if (trusted == null) trusted = new HashMap<>();
+        trusted.put(player, level);
+    }
+
+    public void removeTrust(UUID player) {
+        if (trusted != null) trusted.remove(player);
+    }
+
+    /** Fidati impostati direttamente su questo claim (copia). */
+    public Map<UUID, String> getTrusted() {
+        return trusted == null ? new HashMap<>() : new HashMap<>(trusted);
+    }
+
+    // --- PROFONDITÀ ---
+
+    /** Y da cui parte la protezione, o null se il claim è protetto per tutta l'altezza. */
+    public Integer getMinY() {
+        return minY;
+    }
+
+    public void setMinY(Integer minY) {
+        this.minY = minY;
     }
 
     /**

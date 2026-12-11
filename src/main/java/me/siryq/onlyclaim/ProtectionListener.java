@@ -1,5 +1,6 @@
 package me.siryq.onlyclaim;
 
+import net.kyori.adventure.text.serializer.legacy.LegacyComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
@@ -205,7 +206,7 @@ public class ProtectionListener implements Listener {
 
         // Armor stand e item frame sono "costruzioni", gli animali/villager "interazioni"
         String flag = (victim instanceof ArmorStand || victim instanceof Hanging) ? "block-break" : "interact";
-        if (!canDoAction(attacker, victim.getLocation(), flag)) {
+        if (!canDoAction(attacker, victim.getLocation(), flag, false)) {
             event.setCancelled(true);
             plugin.playSound(attacker, Sound.ENTITY_VILLAGER_NO);
         }
@@ -481,8 +482,9 @@ public class ProtectionListener implements Listener {
             player.sendMessage(plugin.getConfigManager().getMessage("home-cancelled-moved"));
         }
 
-        Claim fromClaim = plugin.getClaimManager().getClaimAt(event.getFrom());
-        Claim toClaim = plugin.getClaimManager().getClaimAt(event.getTo());
+        // Titoli di entrata/uscita in base alla colonna del claim (anche sotto il fondo)
+        Claim fromClaim = plugin.getClaimManager().getClaimAtColumn(event.getFrom());
+        Claim toClaim = plugin.getClaimManager().getClaimAtColumn(event.getTo());
 
         // CASO 1: Entrata in un nuovo claim o passaggio tra claim diversi
         if (toClaim != null && (fromClaim == null || !fromClaim.equals(toClaim))) {
@@ -511,10 +513,35 @@ public class ProtectionListener implements Listener {
         // /oc view si spegne quando si esce dal claim visualizzato
         // (le particelle della selezione con il tool invece restano)
         Claim viewed = plugin.getViewedClaim(player.getUniqueId());
-        if (viewed != null && viewed.contains(event.getFrom()) && !viewed.contains(event.getTo())) {
+        if (viewed != null && viewed.containsColumn(event.getFrom()) && !viewed.containsColumn(event.getTo())) {
             plugin.stopVisualizer(player.getUniqueId());
             player.sendMessage(plugin.getConfigManager().getMessage("view-stopped-exit"));
         }
+    }
+
+    // =====================================================================
+    // PROFONDITÀ: il fondo del claim scende quando il proprietario lavora più in basso
+    // =====================================================================
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onBlockBreakExtend(BlockBreakEvent event) {
+        extendFloorIfOwner(event.getPlayer(), event.getBlock().getLocation());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    public void onBlockPlaceExtend(BlockPlaceEvent event) {
+        extendFloorIfOwner(event.getPlayer(), event.getBlock().getLocation());
+    }
+
+    private void extendFloorIfOwner(Player player, Location loc) {
+        Claim claim = plugin.getClaimManager().getMainClaimAtColumn(loc);
+        if (claim == null || !plugin.getClaimManager().canBuild(claim, player.getUniqueId())) return;
+        if (!plugin.getClaimManager().extendFloor(claim, loc.getBlockY())) return;
+
+        player.sendActionBar(LegacyComponentSerializer.legacySection().deserialize(
+                plugin.getConfigManager().getMessageRaw("claim-floor-extended")
+                        .replace("{name}", claim.getName())
+                        .replace("{y}", String.valueOf(claim.getMinY()))));
     }
 
     /** Pulizia quando un giocatore esce dal server. */
@@ -532,13 +559,23 @@ public class ProtectionListener implements Listener {
      * Metodo di controllo permessi centralizzato.
      */
     private boolean canDoAction(Player player, Location loc, String flag) {
+        return canDoAction(player, loc, flag, flag.equals("interact"));
+    }
+
+    /**
+     * @param guestAllowed true se anche gli ospiti possono farlo (interazioni con porte, casse...)
+     */
+    private boolean canDoAction(Player player, Location loc, String flag, boolean guestAllowed) {
         if (plugin.getConfigManager().isAdmin(player)) return true;
 
         Claim claim = plugin.getClaimManager().getClaimAt(loc);
         if (claim == null) return true;
 
-        // Il proprietario ha sempre accesso totale
-        if (claim.getOwner().equals(player.getUniqueId())) return true;
+        // Il proprietario ha sempre accesso totale, i membri possono costruire e interagire
+        if (plugin.getClaimManager().canBuild(claim, player.getUniqueId())) return true;
+        if (guestAllowed && Claim.TRUST_GUEST.equals(plugin.getClaimManager().getEffectiveTrust(claim, player.getUniqueId()))) {
+            return true;
+        }
 
         // Controlla se la flag specifica è stata abilitata per i visitatori
         return isFlagEnabled(claim, flag);

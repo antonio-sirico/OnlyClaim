@@ -1,6 +1,8 @@
 package me.siryq.onlyclaim;
 
 import org.bukkit.Location;
+import org.bukkit.Bukkit;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.Material;
 import org.bukkit.Sound;
 import org.bukkit.command.Command;
@@ -71,6 +73,9 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             case "sethome" -> setHome(player);
             case "resize" -> resizeClaim(player, args);
             case "adminclaim" -> createAdminClaim(player, args);
+            case "trust" -> trustPlayer(player, args, Claim.TRUST_MEMBER);
+            case "guest" -> trustPlayer(player, args, Claim.TRUST_GUEST);
+            case "untrust" -> untrustPlayer(player, args);
             default -> {
                 // Comando sconosciuto: si mostra l'help invece di dare un altro tool
                 player.sendMessage(plugin.getConfigManager().getMessage("unknown-command"));
@@ -107,7 +112,8 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 
         if (args.length == 1) {
             List<String> subCommands = new ArrayList<>(List.of("create", "confirm", "cancel", "delete", "remove", "subclaim", "view",
-                    "rename", "help", "flag", "rtp", "home", "tp", "list", "info", "sethome", "resize"));
+                    "rename", "help", "flag", "rtp", "home", "tp", "list", "info", "sethome", "resize",
+                    "trust", "guest", "untrust"));
             if (player.hasPermission("onlyclaim.admin.reload")) subCommands.add("reload");
             if (plugin.getConfigManager().isAdmin(player)) subCommands.add("adminclaim");
             return filterTabs(subCommands, args[0]);
@@ -153,6 +159,45 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         // /oc <comando> <nome>  oppure  /oc <comando> <giocatore> <nome> (solo admin)
         if (sub.equals("list")) {
             if (args.length == 2 && admin) return filterTabs(cm.getOwnerNames(player.getUniqueId()), args[1]);
+            return new ArrayList<>();
+        }
+
+        // /oc trust|guest|untrust <giocatore> [nome]  oppure  <giocatore> <proprietario> <nome> (admin)
+        if (List.of("trust", "guest", "untrust").contains(sub)) {
+            if (args.length == 2) {
+                List<String> online = new ArrayList<>();
+                for (Player p : Bukkit.getOnlinePlayers()) if (!p.equals(player)) online.add(p.getName());
+                return filterTabs(online, args[1]);
+            }
+            if (args.length == 3) {
+                List<String> options = new ArrayList<>(ownNames);
+                if (admin) options.addAll(cm.getOwnerNames(player.getUniqueId()));
+                return filterTabs(options, args[2]);
+            }
+            if (args.length == 4 && admin) {
+                UUID owner = cm.findOwnerByName(args[2]);
+                if (owner != null) return filterTabs(cm.getClaimNames(owner), args[3]);
+            }
+            return new ArrayList<>();
+        }
+
+        // /oc home <proprietario> <nome>: anche i claim in cui si è fidati
+        if ((sub.equals("home") || sub.equals("tp")) && !admin) {
+            List<Claim> trustedClaims = cm.getTrustedClaims(player.getUniqueId());
+            if (args.length == 2) {
+                Set<String> options = new LinkedHashSet<>(ownNames);
+                for (Claim c : trustedClaims) {
+                    String ownerName = cm.getOwnerName(c.getOwner());
+                    if (ownerName != null) options.add(ownerName);
+                }
+                return filterTabs(new ArrayList<>(options), args[1]);
+            }
+            if (args.length == 3) {
+                UUID owner = cm.findOwnerByName(args[1]);
+                List<String> names = new ArrayList<>();
+                for (Claim c : trustedClaims) if (c.getOwner().equals(owner)) names.add(c.getName());
+                return filterTabs(names, args[2]);
+            }
             return new ArrayList<>();
         }
 
@@ -229,7 +274,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         String valueArg;
 
         if (args.length == 3) {
-            claim = plugin.getClaimManager().getClaimAt(player.getLocation());
+            claim = plugin.getClaimManager().getClaimAtColumn(player.getLocation());
             if (claim == null) {
                 player.sendMessage(plugin.getConfigManager().getMessage("not-in-any-claim"));
                 return;
@@ -390,6 +435,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         }
 
         Claim newClaim = new Claim(player.getUniqueId(), name, selection[0], selection[1], false);
+        plugin.getClaimManager().applyDepth(newClaim, selection[0], selection[1], true);
         plugin.getClaimManager().addClaim(newClaim);
 
         player.sendTitle(plugin.getConfigManager().getMessageRaw("claim-created"), "§f" + name, 10, 40, 10);
@@ -403,7 +449,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         Claim targetClaim;
 
         if (args.length < 2) {
-            targetClaim = plugin.getClaimManager().getClaimAt(player.getLocation());
+            targetClaim = plugin.getClaimManager().getClaimAtColumn(player.getLocation());
             if (targetClaim == null) {
                 player.sendMessage(plugin.getConfigManager().getMessage("delete-usage"));
                 return;
@@ -458,7 +504,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
     private void viewClaim(Player player, String[] args) {
         Claim claim;
         if (args.length < 2) {
-            claim = plugin.getClaimManager().getClaimAt(player.getLocation());
+            claim = plugin.getClaimManager().getClaimAtColumn(player.getLocation());
             if (claim == null) {
                 player.sendMessage(plugin.getConfigManager().getMessage("not-in-any-claim"));
                 return;
@@ -477,13 +523,27 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             return;
         }
 
-        Claim claim = findClaimFromArgs(player, args);
-        if (claim == null) return;
+        ClaimManager cm = plugin.getClaimManager();
+        boolean admin = plugin.getConfigManager().isAdmin(player);
+        Claim claim;
+        if (args.length >= 3 && !admin && !args[1].equalsIgnoreCase(player.getName())) {
+            // /oc home <proprietario> <nome>: claim di un altro in cui si è fidati (membro o ospite)
+            UUID owner = cm.findOwnerByName(args[1]);
+            claim = owner == null ? null : cm.findOwnedClaim(owner, args[2]);
+            if (claim == null || cm.getEffectiveTrust(claim, player.getUniqueId()) == null) {
+                player.sendMessage(plugin.getConfigManager().getMessage("claim-not-found"));
+                return;
+            }
+        } else {
+            claim = findClaimFromArgs(player, args);
+            if (claim == null) return;
+        }
 
-        // Serve il permesso del tipo di claim E bisogna esserne il proprietario (o admin)
+        // Serve il permesso del tipo di claim E bisogna esserne il proprietario, un fidato o admin
         String perm = claim.isSubClaim() ? "onlyclaim.tp.subclaim" : "onlyclaim.tp.claim";
-        boolean isOwner = claim.getOwner().equals(player.getUniqueId());
-        if (!player.hasPermission(perm) || (!isOwner && !plugin.getConfigManager().isAdmin(player))) {
+        boolean allowed = claim.getOwner().equals(player.getUniqueId()) || admin
+                || cm.getEffectiveTrust(claim, player.getUniqueId()) != null;
+        if (!player.hasPermission(perm) || !allowed) {
             player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
             return;
         }
@@ -570,7 +630,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         }
 
         // Sempre il claim principale, anche se il giocatore si trova dentro un sottoclaim
-        Claim parentClaim = plugin.getClaimManager().getMainClaimAt(player.getLocation());
+        Claim parentClaim = plugin.getClaimManager().getMainClaimAtColumn(player.getLocation());
         if (parentClaim == null || !parentClaim.getOwner().equals(player.getUniqueId())) {
             player.sendMessage(plugin.getConfigManager().getMessage("not-in-your-claim"));
             return;
@@ -587,7 +647,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             return;
         }
 
-        if (!parentClaim.contains(selection[0]) || !parentClaim.contains(selection[1])) {
+        if (!parentClaim.containsColumn(selection[0]) || !parentClaim.containsColumn(selection[1])) {
             player.sendMessage(plugin.getConfigManager().getMessage("subclaim-out-of-bounds"));
             return;
         }
@@ -632,7 +692,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             return;
         }
 
-        Claim claim = plugin.getClaimManager().getClaimAt(player.getLocation());
+        Claim claim = plugin.getClaimManager().getClaimAtColumn(player.getLocation());
         if (claim == null || (!claim.getOwner().equals(player.getUniqueId()) && !plugin.getConfigManager().isAdmin(player))) {
             player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
             return;
@@ -690,7 +750,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
     private void showInfo(Player player, String[] args) {
         Claim claim;
         if (args.length < 2) {
-            claim = plugin.getClaimManager().getClaimAt(player.getLocation());
+            claim = plugin.getClaimManager().getClaimAtColumn(player.getLocation());
             if (claim == null) {
                 player.sendMessage(plugin.getConfigManager().getMessage("not-in-any-claim"));
                 return;
@@ -719,6 +779,23 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         String home = cfg.getMessageRaw(claim.getHome() != null ? "info-home-set" : "info-home-center");
         String subs = claim.isSubClaim() ? "-" : String.valueOf(claim.getSubClaims().size());
 
+        // Fidati effettivi (per i sottoclaim anche quelli ereditati dal principale)
+        List<String> trustedNames = new ArrayList<>();
+        for (Map.Entry<UUID, String> entry : cm.getEffectiveTrusted(claim).entrySet()) {
+            String name = Bukkit.getOfflinePlayer(entry.getKey()).getName();
+            String levelKey = Claim.TRUST_MEMBER.equals(entry.getValue()) ? "trust-level-member" : "trust-level-guest";
+            trustedNames.add(cfg.getMessageRaw("info-trusted-entry")
+                    .replace("{player}", name == null ? "?" : name)
+                    .replace("{level}", cfg.getMessageRaw(levelKey)));
+        }
+        String trustedText = trustedNames.isEmpty() ? cfg.getMessageRaw("info-trusted-none") : String.join("§7, ", trustedNames);
+
+        // I sottoclaim seguono il fondo del claim principale
+        Claim depthSource = claim.isSubClaim() && cm.getParent(claim) != null ? cm.getParent(claim) : claim;
+        String depth = depthSource.getMinY() == null
+                ? cfg.getMessageRaw("info-depth-full")
+                : cfg.getMessageRaw("info-depth-from").replace("{y}", String.valueOf(depthSource.getMinY()));
+
         player.sendMessage(cfg.getMessageRaw("info-header").replace("{name}", claim.getName()));
         for (String line : cfg.getMessageList("info-lines")) {
             player.sendMessage(line
@@ -732,7 +809,9 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
                     .replace("{z2}", String.valueOf(claim.getMaxZ()))
                     .replace("{chunks}", ClaimManager.formatChunks(claim.getArea()))
                     .replace("{subs}", subs)
-                    .replace("{home}", home));
+                    .replace("{home}", home)
+                    .replace("{depth}", depth)
+                    .replace("{trusted}", trustedText));
         }
 
         for (String flag : Claim.FLAGS) {
@@ -749,7 +828,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
      * /oc sethome - imposta la home del claim (o sottoclaim) in cui ci si trova.
      */
     private void setHome(Player player) {
-        Claim claim = plugin.getClaimManager().getClaimAt(player.getLocation());
+        Claim claim = plugin.getClaimManager().getClaimAtColumn(player.getLocation());
         if (claim == null) {
             player.sendMessage(plugin.getConfigManager().getMessage("not-in-any-claim"));
             return;
@@ -782,7 +861,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         if (args.length < 2 && current != null) {
             claim = current;
         } else if (args.length < 2) {
-            claim = cm.getClaimAt(player.getLocation());
+            claim = cm.getClaimAtColumn(player.getLocation());
             if (claim == null) {
                 player.sendMessage(plugin.getConfigManager().getMessage("not-in-any-claim"));
                 return;
@@ -912,6 +991,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 
         claim.getSubClaims().removeAll(lostSubs);
         claim.setBounds(selection[0], selection[1]); // la home fuori dai confini viene tolta: si torna al centro
+        cm.applyDepth(claim, selection[0], selection[1], false);
         cm.saveClaims();
 
         player.sendMessage(plugin.getConfigManager().getMessage("claim-resized")
@@ -962,6 +1042,102 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         plugin.playSound(player, Sound.ENTITY_EXPERIENCE_ORB_PICKUP);
         removeClaimTool(player);
         plugin.clearSelection(player.getUniqueId());
+    }
+
+    // =====================================================================
+    // TRUST
+    // =====================================================================
+
+    /**
+     * /oc trust|guest <giocatore> [nome] - dà accesso al claim indicato o a quello in cui ci si trova.
+     * Admin: /oc trust <giocatore> <proprietario> <nome>.
+     */
+    private void trustPlayer(Player player, String[] args, String level) {
+        if (args.length < 2) {
+            player.sendMessage(plugin.getConfigManager().getMessage("trust-usage"));
+            return;
+        }
+        Claim claim = findTrustClaim(player, args);
+        if (claim == null) return;
+
+        OfflinePlayer target = findKnownPlayer(args[1]);
+        if (target == null) {
+            player.sendMessage(plugin.getConfigManager().getMessage("player-never-joined").replace("{player}", args[1]));
+            return;
+        }
+        if (target.getUniqueId().equals(claim.getOwner())) {
+            player.sendMessage(plugin.getConfigManager().getMessage("trust-owner"));
+            return;
+        }
+
+        claim.setTrust(target.getUniqueId(), level);
+        plugin.getClaimManager().saveClaims();
+
+        String levelKey = Claim.TRUST_MEMBER.equals(level) ? "trust-level-member" : "trust-level-guest";
+        player.sendMessage(plugin.getConfigManager().getMessage("trust-added")
+                .replace("{player}", target.getName() == null ? args[1] : target.getName())
+                .replace("{level}", plugin.getConfigManager().getMessageRaw(levelKey))
+                .replace("{name}", claim.getName()));
+        plugin.playSound(player, Sound.ENTITY_EXPERIENCE_ORB_PICKUP);
+    }
+
+    /** /oc untrust <giocatore> [nome] - toglie l'accesso (in un sottoclaim solo lì). */
+    private void untrustPlayer(Player player, String[] args) {
+        if (args.length < 2) {
+            player.sendMessage(plugin.getConfigManager().getMessage("untrust-usage"));
+            return;
+        }
+        Claim claim = findTrustClaim(player, args);
+        if (claim == null) return;
+
+        OfflinePlayer target = findKnownPlayer(args[1]);
+        if (target == null || !plugin.getClaimManager().untrust(claim, target.getUniqueId())) {
+            player.sendMessage(plugin.getConfigManager().getMessage("trust-not-found")
+                    .replace("{player}", args[1])
+                    .replace("{name}", claim.getName()));
+            return;
+        }
+
+        player.sendMessage(plugin.getConfigManager().getMessage("trust-removed")
+                .replace("{player}", target.getName() == null ? args[1] : target.getName())
+                .replace("{name}", claim.getName()));
+        plugin.playSound(player, Sound.BLOCK_NOTE_BLOCK_BASS);
+    }
+
+    /**
+     * Claim su cui gestire i fidati: quello in cui ci si trova (args = [cmd, giocatore]),
+     * un proprio claim ([cmd, giocatore, nome]) o di un altro, solo admin ([cmd, giocatore, proprietario, nome]).
+     * Solo il proprietario (o un admin) può gestire i fidati.
+     */
+    private Claim findTrustClaim(Player player, String[] args) {
+        Claim claim;
+        if (args.length < 3) {
+            claim = plugin.getClaimManager().getClaimAtColumn(player.getLocation());
+            if (claim == null) {
+                player.sendMessage(plugin.getConfigManager().getMessage("not-in-any-claim"));
+                return null;
+            }
+        } else {
+            // Stesso schema degli altri comandi, saltando il nome del giocatore da fidare
+            String[] shifted = new String[args.length - 1];
+            shifted[0] = args[0];
+            System.arraycopy(args, 2, shifted, 1, args.length - 2);
+            claim = findClaimFromArgs(player, shifted);
+            if (claim == null) return null;
+        }
+
+        if (!claim.getOwner().equals(player.getUniqueId()) && !plugin.getConfigManager().isAdmin(player)) {
+            player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
+            return null;
+        }
+        return claim;
+    }
+
+    /** Giocatore online o già entrato nel server almeno una volta (null altrimenti). */
+    private OfflinePlayer findKnownPlayer(String name) {
+        Player online = Bukkit.getPlayerExact(name);
+        if (online != null) return online;
+        return Bukkit.getOfflinePlayerIfCached(name);
     }
 
     /** Mondi in cui i claim sono disattivati (disabled-worlds); gli admin non hanno questo limite. */
@@ -1075,7 +1251,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
     private void sendHelp(Player player) {
         List<String> keys = new ArrayList<>(List.of("help-header", "help-tool", "help-create", "help-confirm",
                 "help-cancel", "help-delete", "help-subclaim", "help-view", "help-rename", "help-flag", "help-list", "help-home", "help-rtp",
-                "help-info", "help-sethome", "help-resize"));
+                "help-info", "help-sethome", "help-resize", "help-trust", "help-guest", "help-untrust"));
         if (player.hasPermission("onlyclaim.admin.reload")) keys.add("help-reload");
         if (plugin.getConfigManager().isAdmin(player)) keys.add("help-adminclaim");
 

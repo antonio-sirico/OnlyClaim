@@ -60,7 +60,7 @@ public class SelectionGuide implements Runnable {
                 continue;
             }
 
-            Claim ownClaim = cm.getMainClaimAt(anchor);
+            Claim ownClaim = cm.getMainClaimAtColumn(anchor);
             if (ownClaim != null && ownClaim.getOwner().equals(player.getUniqueId())) {
                 showSubClaimGuide(player, anchor, ownClaim);
             } else {

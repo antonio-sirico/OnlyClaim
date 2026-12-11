@@ -100,7 +100,7 @@ public class ClaimToolListener implements Listener {
         if (editing != null) {
             if (editing.isSubClaim()) return false; // i sottoclaim non consumano chunk
         } else {
-            Claim ownClaim = cm.getMainClaimAt(anchor);
+            Claim ownClaim = cm.getMainClaimAtColumn(anchor);
             if (ownClaim != null && ownClaim.getOwner().equals(player.getUniqueId())) return false;
         }
 

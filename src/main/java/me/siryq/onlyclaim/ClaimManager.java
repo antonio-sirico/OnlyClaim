@@ -178,6 +178,140 @@ public class ClaimManager {
     }
 
     /**
+     * Come getClaimAt ma ignorando l'altezza: il claim "sopra o sotto" la posizione.
+     * Usato da comandi, messaggi di entrata/uscita e selezione, non dalle protezioni.
+     */
+    public Claim getClaimAtColumn(Location loc) {
+        for (Claim claim : claims) {
+            if (claim.containsColumn(loc)) {
+                for (Claim sub : claim.getSubClaims()) {
+                    if (sub.containsColumn(loc)) return sub;
+                }
+                return claim;
+            }
+        }
+        return null;
+    }
+
+    /** Come getMainClaimAt ma ignorando l'altezza. */
+    public Claim getMainClaimAtColumn(Location loc) {
+        for (Claim claim : claims) {
+            if (claim.containsColumn(loc)) return claim;
+        }
+        return null;
+    }
+
+    // =====================================================================
+    // TRUST
+    // =====================================================================
+
+    /**
+     * Livello di fiducia effettivo (TRUST_MEMBER, TRUST_GUEST o null).
+     * I sottoclaim ereditano i fidati del principale; quello che è impostato sul sottoclaim
+     * (anche TRUST_NONE) vale solo lì e ha la precedenza.
+     */
+    public String getEffectiveTrust(Claim claim, UUID player) {
+        String raw = claim.getTrustRaw(player);
+        if (raw == null && claim.isSubClaim()) {
+            Claim parent = getParent(claim);
+            if (parent != null) raw = parent.getTrustRaw(player);
+        }
+        return Claim.TRUST_NONE.equals(raw) ? null : raw;
+    }
+
+    /** Claim di altri giocatori (principali e sottoclaim) in cui 'player' è fidato, a qualsiasi livello. */
+    public List<Claim> getTrustedClaims(UUID player) {
+        List<Claim> result = new ArrayList<>();
+        for (Claim main : claims) {
+            if (main.getOwner().equals(player)) continue;
+            if (getEffectiveTrust(main, player) != null) result.add(main);
+            for (Claim sub : main.getSubClaims()) {
+                if (getEffectiveTrust(sub, player) != null) result.add(sub);
+            }
+        }
+        return result;
+    }
+
+    /** Proprietario o membro: può costruire. */
+    public boolean canBuild(Claim claim, UUID player) {
+        return claim.getOwner().equals(player) || Claim.TRUST_MEMBER.equals(getEffectiveTrust(claim, player));
+    }
+
+    /** Fidati effettivi del claim (ereditati dal principale + quelli del sottoclaim). */
+    public Map<UUID, String> getEffectiveTrusted(Claim claim) {
+        Map<UUID, String> result = new LinkedHashMap<>();
+        if (claim.isSubClaim()) {
+            Claim parent = getParent(claim);
+            if (parent != null) result.putAll(parent.getTrusted());
+        }
+        result.putAll(claim.getTrusted());
+        result.values().removeIf(Claim.TRUST_NONE::equals);
+        return result;
+    }
+
+    /**
+     * Toglie l'accesso. In un sottoclaim, se l'accesso arriva dal principale,
+     * viene salvato TRUST_NONE così il principale non cambia.
+     *
+     * @return false se il giocatore non aveva accesso
+     */
+    public boolean untrust(Claim claim, UUID player) {
+        if (getEffectiveTrust(claim, player) == null) return false;
+
+        claim.removeTrust(player);
+        if (claim.isSubClaim()) {
+            Claim parent = getParent(claim);
+            if (parent != null && parent.getTrustRaw(player) != null) claim.setTrust(player, Claim.TRUST_NONE);
+        } else {
+            // Le esclusioni nei sottoclaim non servono più
+            for (Claim sub : claim.getSubClaims()) {
+                if (Claim.TRUST_NONE.equals(sub.getTrustRaw(player))) sub.removeTrust(player);
+            }
+        }
+        saveClaims();
+        return true;
+    }
+
+    // =====================================================================
+    // PROFONDITÀ DEI CLAIM (claim-depth)
+    // =====================================================================
+
+    /** Blocchi di margine sotto la selezione; -1 = protezione per tutta l'altezza. */
+    public int getClaimDepth() {
+        return plugin.getConfig().getInt("claim-depth", -1);
+    }
+
+    /**
+     * Imposta (o abbassa) il fondo di un claim principale in base ai punti selezionati.
+     * Con claim-depth -1, per le zone del server e per i claim già a tutta altezza non cambia nulla.
+     *
+     * @param newClaim true alla creazione, false al ridimensionamento
+     */
+    public void applyDepth(Claim claim, Location p1, Location p2, boolean newClaim) {
+        int depth = getClaimDepth();
+        if (depth < 0 || claim.isSubClaim() || isServerClaim(claim)) return;
+
+        int floor = Math.min(p1.getBlockY(), p2.getBlockY()) - depth;
+        if (newClaim) {
+            claim.setMinY(floor);
+        } else if (claim.getMinY() != null) {
+            claim.setMinY(Math.min(claim.getMinY(), floor));
+        }
+    }
+
+    /**
+     * Il proprietario ha scavato/piazzato sotto il fondo: il claim si allunga verso il basso.
+     *
+     * @return true se il fondo è stato abbassato
+     */
+    public boolean extendFloor(Claim claim, int y) {
+        if (claim.getMinY() == null || y >= claim.getMinY()) return false;
+        claim.setMinY(y - Math.max(0, getClaimDepth()));
+        saveClaims();
+        return true;
+    }
+
+    /**
      * Restituisce sempre il claim PRINCIPALE in quella posizione (mai un sottoclaim).
      */
     public Claim getMainClaimAt(Location loc) {

@@ -74,6 +74,13 @@ disabled-worlds: []
 # Non vale per i sottoclaim.
 min-claim-size: 5
 
+# Profondità dei territori: blocchi protetti sotto il punto più basso della selezione.
+# Sopra il territorio è sempre protetto fino al cielo; sotto il fondo chiunque può scavare.
+# Quando il proprietario scava o piazza blocchi sotto il fondo, il territorio si allunga da solo.
+# -1 = protezione per tutta l'altezza (dal fondo del mondo al cielo).
+# I territori creati prima resteranno sempre protetti per tutta l'altezza.
+claim-depth: -1
+
 # Secondi di attesa (senza muoversi) prima del teletrasporto con /oc home. 0 = immediato.
 # Chi ha il permesso onlyclaim.home.bypass o il permesso admin viene teletrasportato subito.
 home-warmup: 3

@@ -108,7 +108,7 @@ public class RTPManager {
     /** Punto sicuro fuori dai claim nella colonna (x, z), o null. */
     private Location findSafeSpot(World world, int x, int z) {
         Location loc = SafeLocation.findInColumn(world, x, z);
-        if (loc == null || plugin.getClaimManager().getClaimAt(loc) != null) return null;
+        if (loc == null || plugin.getClaimManager().getClaimAtColumn(loc) != null) return null;
         return loc;
     }
 
