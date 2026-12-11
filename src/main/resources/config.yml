@@ -63,7 +63,17 @@ groups:
 # e gestire i claim degli altri.
 admin-permission: "onlyclaim.admin"
 
-# Frequenza di salvataggio automatico (in minuti)
+# Frequenza di salvataggio automatico dei claim (in minuti)
+# I claim vengono comunque salvati a ogni modifica; questo è un salvataggio di sicurezza in più.
+# 0 = disattivato
 autosave-interval: 10
 
+# ------------------------------------------
+# Random Teleport (/oc rtp)
+# ------------------------------------------
+# Distanza massima (in blocchi) dal centro del mondo
 rtp-range: 5000
+
+# Secondi di attesa tra un /oc rtp e il successivo (0 = nessuna attesa)
+# Chi ha il permesso onlyclaim.rtp.bypass non ha attesa
+rtp-cooldown: 60

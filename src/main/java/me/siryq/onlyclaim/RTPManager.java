@@ -1,20 +1,26 @@
 package me.siryq.onlyclaim;
 
 import org.bukkit.Location;
-import org.bukkit.Material;
 import org.bukkit.Sound;
 import org.bukkit.World;
 import org.bukkit.entity.Player;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.UUID;
 
 public class RTPManager {
 
+    private static final int MAX_ATTEMPTS = 20;
+    private static final int MIN_RANGE = 100;
+
     private final OnlyClaim plugin;
     private final Map<UUID, Long> rtpCooldowns = new HashMap<>();
+    /** Giocatori con una ricerca in corso: evita di avviarne più di una alla volta. */
+    private final Set<UUID> searching = new HashSet<>();
     private final Random random = new Random();
 
     public RTPManager(OnlyClaim plugin) {
@@ -22,8 +28,7 @@ public class RTPManager {
     }
 
     public void teleportRandomly(Player player) {
-        // Recuperiamo il prefisso dedicato
-        String prefix = plugin.getConfigManager().getMessageRaw("rtp-prefix");
+        UUID uuid = player.getUniqueId();
 
         // 1. Controllo Permessi
         if (!player.hasPermission("onlyclaim.command.rtp")) {
@@ -31,62 +36,85 @@ public class RTPManager {
             return;
         }
 
+        if (searching.contains(uuid)) return;
+
         // 2. Gestione Cooldown
         if (!player.hasPermission("onlyclaim.rtp.bypass")) {
             int cooldownTime = plugin.getConfig().getInt("rtp-cooldown", 60);
-            if (rtpCooldowns.containsKey(player.getUniqueId())) {
-                long secondsLeft = ((rtpCooldowns.get(player.getUniqueId()) / 1000) + cooldownTime) - (System.currentTimeMillis() / 1000);
+            Long lastUse = rtpCooldowns.get(uuid);
+            if (lastUse != null) {
+                long secondsLeft = (lastUse / 1000 + cooldownTime) - (System.currentTimeMillis() / 1000);
                 if (secondsLeft > 0) {
-                    player.sendMessage(plugin.getConfigManager().getMessage("rtp-cooldown-msg")
-                            .replace("{prefix}", prefix)
-                            .replace("{time}", String.valueOf(secondsLeft)));
+                    player.sendMessage(rtpMessage("rtp-cooldown-msg").replace("{time}", String.valueOf(secondsLeft)));
                     return;
                 }
             }
         }
 
-        player.sendMessage(plugin.getConfigManager().getMessage("rtp-searching")
-                .replace("{prefix}", prefix));
+        player.sendMessage(rtpMessage("rtp-searching"));
 
-        int range = plugin.getConfig().getInt("rtp-range", 5000);
-        Location randomLoc = findSafeLocation(player.getWorld(), range);
+        int range = Math.max(MIN_RANGE, plugin.getConfig().getInt("rtp-range", 5000));
+        searching.add(uuid);
+        tryLocation(player, player.getWorld(), range, 0);
+    }
 
-        // 3. Controllo Esito Ricerca
-        if (randomLoc == null) {
-            player.sendMessage(plugin.getConfigManager().getMessage("rtp-no-location")
-                    .replace("{prefix}", prefix));
+    /**
+     * Prova una posizione casuale; il chunk viene caricato in modo asincrono
+     * così il server non si blocca durante la ricerca.
+     */
+    private void tryLocation(Player player, World world, int range, int attempt) {
+        if (!player.isOnline()) {
+            searching.remove(player.getUniqueId());
+            return;
+        }
+
+        if (attempt >= MAX_ATTEMPTS) {
+            searching.remove(player.getUniqueId());
+            player.sendMessage(rtpMessage("rtp-no-location"));
             plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
             return;
         }
 
-        // 4. Successo
-        player.teleport(randomLoc.add(0.5, 1, 0.5));
-        rtpCooldowns.put(player.getUniqueId(), System.currentTimeMillis());
+        int x = random.nextInt(range * 2 + 1) - range;
+        int z = random.nextInt(range * 2 + 1) - range;
 
-        String title = plugin.getConfigManager().getMessageRaw("rtp-title");
-        String sub = plugin.getConfigManager().getMessageRaw("rtp-subtitle");
-        player.sendTitle(title, sub, 10, 40, 10);
-
-        plugin.playSound(player, Sound.ENTITY_ENDERMAN_TELEPORT);
+        world.getChunkAtAsync(x >> 4, z >> 4).thenAccept(chunk -> {
+            Location safe = findSafeSpot(world, x, z);
+            if (safe == null) {
+                tryLocation(player, world, range, attempt + 1);
+                return;
+            }
+            teleport(player, safe);
+        });
     }
 
-    private Location findSafeLocation(World world, int range) {
-        for (int i = 0; i < 20; i++) {
-            int x = random.nextInt(range * 2) - range;
-            int z = random.nextInt(range * 2) - range;
-            int y = world.getHighestBlockYAt(x, z);
+    private void teleport(Player player, Location loc) {
+        player.teleportAsync(loc).thenAccept(success -> {
+            searching.remove(player.getUniqueId());
+            if (!success) {
+                player.sendMessage(rtpMessage("rtp-no-location"));
+                return;
+            }
 
-            Location loc = new Location(world, x, y, z);
+            rtpCooldowns.put(player.getUniqueId(), System.currentTimeMillis());
 
-            // Verifica claim
-            if (plugin.getClaimManager().getClaimAt(loc) != null) continue;
+            String title = plugin.getConfigManager().getMessageRaw("rtp-title");
+            String sub = plugin.getConfigManager().getMessageRaw("rtp-subtitle");
+            player.sendTitle(title, sub, 10, 40, 10);
+            plugin.playSound(player, Sound.ENTITY_ENDERMAN_TELEPORT);
+        });
+    }
 
-            // Verifica sicurezza blocchi
-            Material blockType = loc.getBlock().getType();
-            if (blockType == Material.WATER || blockType == Material.LAVA || blockType == Material.AIR) continue;
+    /** Punto sicuro fuori dai claim nella colonna (x, z), o null. */
+    private Location findSafeSpot(World world, int x, int z) {
+        Location loc = SafeLocation.findInColumn(world, x, z);
+        if (loc == null || plugin.getClaimManager().getClaimAt(loc) != null) return null;
+        return loc;
+    }
 
-            return loc;
-        }
-        return null;
+    /** Messaggio RTP con il solo prefisso RTP (al posto di quello principale del plugin). */
+    private String rtpMessage(String key) {
+        String prefix = plugin.getConfigManager().getMessageRaw("rtp-prefix");
+        return plugin.getConfigManager().getMessageRaw(key).replace("{prefix}", prefix);
     }
 }

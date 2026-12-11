@@ -28,10 +28,32 @@ public class ConfigManager {
     }
 
     /**
-     * Crea il config.yml se non esiste.
+     * Crea il config.yml se non esiste e aggiunge le opzioni nuove introdotte dagli aggiornamenti.
      */
     private void setupConfig() {
         plugin.saveDefaultConfig();
+        mergeMissingConfigOptions();
+    }
+
+    /**
+     * Aggiunge al config.yml del server le opzioni principali mancanti (es. rtp-cooldown).
+     * Si controllano solo le chiavi di primo livello: gruppi o flag rimossi apposta
+     * dal gestore del server non vengono rimessi.
+     */
+    private void mergeMissingConfigOptions() {
+        FileConfiguration config = plugin.getConfig();
+        if (config.getDefaults() == null) return;
+
+        List<String> added = new ArrayList<>();
+        for (String key : config.getDefaults().getKeys(false)) {
+            if (config.contains(key, true)) continue;
+            config.set(key, config.getDefaults().get(key));
+            added.add(key);
+        }
+
+        if (added.isEmpty()) return;
+        plugin.saveConfig();
+        plugin.getLogger().info("Aggiunte " + added.size() + " nuove opzioni a config.yml: " + String.join(", ", added));
     }
 
     /**
@@ -96,6 +118,7 @@ public class ConfigManager {
     public void reloadAll() {
         // Ricarica il config.yml di Spigot/Bukkit
         plugin.reloadConfig();
+        mergeMissingConfigOptions();
         // Ricarica il file della lingua specifico
         loadLanguage();
     }
@@ -138,6 +161,15 @@ public class ConfigManager {
             translated.add(color(line));
         }
         return translated;
+    }
+
+    /**
+     * Messaggio su più righe (es. lore degli oggetti): accetta sia una lista YAML
+     * sia un testo unico con "\n" per andare a capo.
+     */
+    public List<String> getMessageLines(String key) {
+        if (langConfig.isList(key)) return getMessageList(key);
+        return new ArrayList<>(List.of(getMessageRaw(key).split("\n")));
     }
 
     /**

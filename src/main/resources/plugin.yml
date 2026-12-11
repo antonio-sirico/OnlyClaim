@@ -1,6 +1,6 @@
 name: OnlyClaim
 main: me.siryq.onlyclaim.OnlyClaim
-version: '1.5.0'
+version: '1.6.0'
 api-version: '1.21'
 author: SiryQ
 description: Plugin avanzato per la protezione dei territori con supporto sottoclaim, RTP, GUI e Teletrasporto.

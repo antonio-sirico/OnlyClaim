@@ -1,7 +1,6 @@
 package me.siryq.onlyclaim;
 
 import org.bukkit.Location;
-import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
@@ -27,10 +26,7 @@ public class ClaimToolListener implements Listener {
         ItemStack item = event.getItem();
 
         // 1. Controllo validità dell'oggetto (deve essere il Claim Tool)
-        if (item == null || item.getType() != Material.GOLDEN_HOE || !item.hasItemMeta()) return;
-
-        String toolName = plugin.getConfigManager().getMessageRaw("claim-tool-name");
-        if (!item.getItemMeta().getDisplayName().equals(toolName)) return;
+        if (!plugin.isClaimTool(item)) return;
 
         // 2. Controllo se ha cliccato un blocco
         if (event.getClickedBlock() == null) return;

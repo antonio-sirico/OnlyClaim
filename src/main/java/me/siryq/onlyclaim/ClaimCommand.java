@@ -1,6 +1,5 @@
 package me.siryq.onlyclaim;
 
-import org.bukkit.Color;
 import org.bukkit.Location;
 import org.bukkit.Material;
 import org.bukkit.Sound;
@@ -18,6 +17,8 @@ import java.util.*;
 import java.util.stream.Collectors;
 
 public class ClaimCommand implements CommandExecutor, TabCompleter {
+
+    private static final int MAX_HOME_CHECKS = 300;
 
     private final OnlyClaim plugin;
 
@@ -47,6 +48,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         switch (args[0].toLowerCase()) {
             case "create" -> createNamedClaim(player, args);
             case "confirm" -> confirmClaim(player);
+            case "cancel" -> cancelClaim(player);
             case "delete", "remove" -> deleteClaimByName(player, args);
             case "subclaim" -> confirmSubClaim(player, args);
             case "view" -> viewClaim(player, args);
@@ -55,8 +57,18 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             case "flag" -> setClaimFlag(player, args);
             case "rtp" -> plugin.getRtpManager().teleportRandomly(player);
             case "home", "tp" -> teleportToClaim(player, args);
-            case "list" -> plugin.getGuiManager().openClaimsMenu(player);
-            default -> giveClaimTool(player);
+            case "list" -> {
+                if (!player.hasPermission("onlyclaim.command.list")) {
+                    player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
+                } else {
+                    plugin.getGuiManager().openClaimsMenu(player);
+                }
+            }
+            default -> {
+                // Comando sconosciuto: si mostra l'help invece di dare un altro tool
+                player.sendMessage(plugin.getConfigManager().getMessage("unknown-command"));
+                sendHelp(player);
+            }
         }
 
         return true;
@@ -73,6 +85,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 
         // Ricarica i file gestiti dal tuo ConfigManager (config e lang)
         plugin.getConfigManager().reloadAll();
+        plugin.startAutosave();
 
         sender.sendMessage(plugin.getConfigManager().getMessage("plugin-reloaded"));
 
@@ -86,7 +99,9 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         if (!(sender instanceof Player player)) return null;
 
         if (args.length == 1) {
-            List<String> subCommands = List.of("create", "confirm", "delete", "remove", "subclaim", "view", "rename", "help", "flag", "rtp", "reload");
+            List<String> subCommands = new ArrayList<>(List.of("create", "confirm", "cancel", "delete", "remove", "subclaim", "view",
+                    "rename", "help", "flag", "rtp", "home", "tp", "list"));
+            if (player.hasPermission("onlyclaim.admin.reload")) subCommands.add("reload");
             return filterTabs(subCommands, args[0]);
         }
 
@@ -266,7 +281,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         if (!checkMaxClaims(player)) return;
 
         plugin.setPendingName(player.getUniqueId(), customName);
-        giveClaimTool(player);
+        if (!hasClaimTool(player)) giveClaimTool(player);
 
         String msg = plugin.getConfigManager().getMessage("pending-name-set")
                 .replace("{name}", customName);
@@ -281,33 +296,61 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             finalName = plugin.getClaimManager().generateUniqueName(player.getUniqueId(), format.replace("{player}", player.getName()));
         }
 
-        processClaimCreation(player, finalName);
-        plugin.clearPendingName(player.getUniqueId());
+        // Il nome scelto con /oc create resta valido se la creazione fallisce (es. area sovrapposta)
+        if (processClaimCreation(player, finalName)) {
+            plugin.clearPendingName(player.getUniqueId());
+        }
     }
 
+    /**
+     * /oc cancel - annulla la creazione in corso: toglie lo strumento, la selezione,
+     * le particelle e il nome impostato con /oc create.
+     */
+    private void cancelClaim(Player player) {
+        UUID uuid = player.getUniqueId();
+        boolean hadSomething = hasClaimTool(player)
+                || plugin.getSelection(uuid) != null
+                || plugin.getPendingName(uuid) != null;
+
+        if (!hadSomething) {
+            player.sendMessage(plugin.getConfigManager().getMessage("nothing-to-cancel"));
+            return;
+        }
+
+        removeClaimTool(player);
+        plugin.clearSelection(uuid);
+        plugin.clearPendingName(uuid);
+
+        player.sendMessage(plugin.getConfigManager().getMessage("claim-cancelled"));
+        plugin.playSound(player, Sound.BLOCK_NOTE_BLOCK_BASS);
+    }
+
+    /**
+     * @return true se il claim è stato creato
+     */
     @SuppressWarnings("deprecation")
-    private void processClaimCreation(Player player, String name) {
+    private boolean processClaimCreation(Player player, String name) {
         Location[] selection = plugin.getSelection(player.getUniqueId());
         if (selection == null || selection[0] == null || selection[1] == null) {
             player.sendMessage(plugin.getConfigManager().getMessage("select-points-first"));
             plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
-            return;
+            return false;
         }
 
         if (!isSameWorld(selection[0], selection[1])) {
             player.sendMessage(plugin.getConfigManager().getMessage("selection-different-worlds"));
             plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
-            return;
+            return false;
         }
 
         // Il nome potrebbe essere stato usato nel frattempo per un altro claim del giocatore
         if (plugin.getClaimManager().exists(player.getUniqueId(), name)) {
             player.sendMessage(plugin.getConfigManager().getMessage("claim-already-exists"));
             plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
-            return;
+            return false;
         }
 
-        if (!checkMaxClaims(player)) return;
+        if (!checkMaxClaims(player)) return false;
 
         int area = calculateArea(selection[0], selection[1]);
         if (!plugin.getClaimManager().canClaimMore(player, area)) {
@@ -317,13 +360,13 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 
             player.sendTitle(title, sub, 10, 70, 20);
             plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
-            return;
+            return false;
         }
 
         if (isAreaOverlapping(selection[0], selection[1])) {
             player.sendMessage(plugin.getConfigManager().getMessage("area-overlapping"));
             plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
-            return;
+            return false;
         }
 
         Claim newClaim = new Claim(player.getUniqueId(), name, selection[0], selection[1], false);
@@ -333,6 +376,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         plugin.playSound(player, Sound.ENTITY_EXPERIENCE_ORB_PICKUP);
         removeClaimTool(player);
         plugin.clearSelection(player.getUniqueId());
+        return true;
     }
 
     private void deleteClaimByName(Player player, String[] args) {
@@ -382,12 +426,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             if (claim == null) return;
         }
 
-        // Visualizzazione (Particle)
-        Location loc1 = new Location(player.getWorld(), claim.getMinX(), player.getLocation().getY(), claim.getMinZ());
-        Location loc2 = new Location(player.getWorld(), claim.getMaxX(), player.getLocation().getY(), claim.getMaxZ());
-        plugin.startVisualizer(player, loc1, loc2, Color.LIME);
-
-        player.sendMessage(plugin.getConfigManager().getMessage("viewing-claim").replace("{name}", claim.getName()));
+        plugin.viewClaim(player, claim);
     }
 
     private void teleportToClaim(Player player, String[] args) {
@@ -413,10 +452,44 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             player.sendMessage(plugin.getConfigManager().getMessage("claim-not-found"));
             return;
         }
-        Location center = claim.getCenter(world);
-        player.teleport(center.add(0.5, 0, 0.5));
+        Location destination = findSafeHome(claim, world);
+        if (destination == null) {
+            player.sendMessage(plugin.getConfigManager().getMessage("home-no-safe-spot").replace("{name}", claim.getName()));
+            plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
+            return;
+        }
+        player.teleport(destination);
         player.sendMessage(plugin.getConfigManager().getMessage("teleported-to").replace("{name}", claim.getName()));
         plugin.playSound(player, Sound.ENTITY_ENDERMAN_TELEPORT);
+    }
+
+    /**
+     * Punto sicuro dentro il claim: prima il centro, poi a spirale verso l'esterno
+     * (niente lava/acqua, nel Nether sotto il tetto di bedrock).
+     */
+    private Location findSafeHome(Claim claim, org.bukkit.World world) {
+        int centerX = Math.floorDiv(claim.getMinX() + claim.getMaxX(), 2);
+        int centerZ = Math.floorDiv(claim.getMinZ() + claim.getMaxZ(), 2);
+        int maxRadius = Math.max(claim.getMaxX() - claim.getMinX(), claim.getMaxZ() - claim.getMinZ()) / 2 + 1;
+        int checks = 0;
+
+        for (int radius = 0; radius <= maxRadius; radius++) {
+            for (int dx = -radius; dx <= radius; dx++) {
+                for (int dz = -radius; dz <= radius; dz++) {
+                    // Solo il "bordo" del quadrato di questo raggio (i punti interni sono già stati provati)
+                    if (Math.abs(dx) != radius && Math.abs(dz) != radius) continue;
+                    int x = centerX + dx;
+                    int z = centerZ + dz;
+                    if (x < claim.getMinX() || x > claim.getMaxX() || z < claim.getMinZ() || z > claim.getMaxZ()) continue;
+
+                    // Limite ai controlli: nei claim enormi evita di caricare troppi chunk
+                    if (++checks > MAX_HOME_CHECKS) return null;
+                    Location safe = SafeLocation.findInColumn(world, x, z);
+                    if (safe != null) return safe;
+                }
+            }
+        }
+        return null;
     }
 
     @SuppressWarnings("deprecation")
@@ -426,21 +499,18 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             return;
         }
 
+        // Un solo tool per giocatore
+        if (hasClaimTool(player)) {
+            player.sendMessage(plugin.getConfigManager().getMessage("tool-already-owned"));
+            return;
+        }
+
         if (!hasHotbarSpace(player)) {
             player.sendMessage(plugin.getConfigManager().getMessage("hotbar-full"));
             return;
         }
 
-        ItemStack tool = new ItemStack(Material.GOLDEN_HOE);
-        ItemMeta meta = tool.getItemMeta();
-        if (meta != null) {
-            meta.setDisplayName(plugin.getConfigManager().getMessageRaw("claim-tool-name"));
-            List<String> lore = new ArrayList<>();
-            lore.add(plugin.getConfigManager().getMessageRaw("claim-tool-lore"));
-            meta.setLore(lore);
-            tool.setItemMeta(meta);
-        }
-
+        ItemStack tool = plugin.createClaimTool();
         player.getInventory().addItem(tool);
         player.sendMessage(plugin.getConfigManager().getMessage("tool-received"));
         plugin.playSound(player, Sound.ENTITY_ITEM_PICKUP);
@@ -539,18 +609,25 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         plugin.playSound(player, Sound.ENTITY_EXPERIENCE_ORB_PICKUP);
     }
 
-    @SuppressWarnings("deprecation")
+    /** Rimuove il tool da tutto l'inventario (non solo dalla hotbar). */
     private void removeClaimTool(Player player) {
-        String toolName = plugin.getConfigManager().getMessageRaw("claim-tool-name");
-        for (int i = 0; i < 9; i++) {
-            ItemStack item = player.getInventory().getItem(i);
-            if (item != null && item.getType() == Material.GOLDEN_HOE && item.hasItemMeta()) {
-                if (item.getItemMeta().getDisplayName().equals(toolName)) {
-                    player.getInventory().setItem(i, null);
-                    return;
-                }
+        ItemStack[] contents = player.getInventory().getContents();
+        for (int i = 0; i < contents.length; i++) {
+            if (isClaimTool(contents[i])) {
+                player.getInventory().setItem(i, null);
             }
         }
+    }
+
+    private boolean hasClaimTool(Player player) {
+        for (ItemStack item : player.getInventory().getContents()) {
+            if (isClaimTool(item)) return true;
+        }
+        return false;
+    }
+
+    private boolean isClaimTool(ItemStack item) {
+        return plugin.isClaimTool(item);
     }
 
     private boolean hasHotbarSpace(Player player) {
@@ -595,14 +672,13 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
     }
 
     private void sendHelp(Player player) {
-        player.sendMessage(plugin.getConfigManager().getMessageRaw("help-header"));
-        player.sendMessage(plugin.getConfigManager().getMessageRaw("help-tool"));
-        player.sendMessage(plugin.getConfigManager().getMessageRaw("help-create"));
-        player.sendMessage(plugin.getConfigManager().getMessageRaw("help-confirm"));
-        player.sendMessage(plugin.getConfigManager().getMessageRaw("help-delete"));
-        player.sendMessage(plugin.getConfigManager().getMessageRaw("help-subclaim"));
-        player.sendMessage(plugin.getConfigManager().getMessageRaw("help-view"));
-        player.sendMessage(plugin.getConfigManager().getMessageRaw("help-rename"));
+        List<String> keys = new ArrayList<>(List.of("help-header", "help-tool", "help-create", "help-confirm",
+                "help-cancel", "help-delete", "help-subclaim", "help-view", "help-rename", "help-flag", "help-list", "help-home", "help-rtp"));
+        if (player.hasPermission("onlyclaim.admin.reload")) keys.add("help-reload");
+
+        for (String key : keys) {
+            player.sendMessage(plugin.getConfigManager().getMessageRaw(key));
+        }
         plugin.playSound(player, Sound.BLOCK_CHEST_OPEN);
     }
 }

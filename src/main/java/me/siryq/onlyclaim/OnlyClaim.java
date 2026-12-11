@@ -3,9 +3,15 @@ package me.siryq.onlyclaim;
 import org.bukkit.Bukkit;
 import org.bukkit.Color;
 import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.Particle;
 import org.bukkit.Sound;
+import org.bukkit.World;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.util.HashMap;
@@ -24,6 +30,9 @@ public class OnlyClaim extends JavaPlugin {
 
     private final Map<UUID, Integer> particleTasks = new HashMap<>();
     private final Map<UUID, String> pendingNames = new HashMap<>();
+    private final Map<UUID, Claim> viewedClaims = new HashMap<>();
+    private int autosaveTaskId = -1;
+    private final NamespacedKey claimToolKey = new NamespacedKey(this, "claim_tool");
 
     public void setPendingName(UUID uuid, String name) { pendingNames.put(uuid, name); }
     public String getPendingName(UUID uuid) { return pendingNames.get(uuid); }
@@ -56,11 +65,31 @@ public class OnlyClaim extends JavaPlugin {
             Objects.requireNonNull(getCommand("onlyclaim")).setTabCompleter(cmd);
         }
 
+        // 5. Salvataggio automatico
+        startAutosave();
+
         String version = getDescription().getVersion();
         Bukkit.getConsoleSender().sendMessage("");
         Bukkit.getConsoleSender().sendMessage("§b§lOnlyClaim §8» §aPlugin abilitato con successo! §7(v" + version + ")");
         Bukkit.getConsoleSender().sendMessage("§b§lOnlyClaim §8» §fInterfaccia GUI e Visualizer: §aATTIVI");
         Bukkit.getConsoleSender().sendMessage("");
+    }
+
+    /**
+     * (Ri)avvia il salvataggio automatico ogni 'autosave-interval' minuti (0 = disattivato).
+     * Richiamato anche da /oc reload per applicare il nuovo intervallo.
+     */
+    public void startAutosave() {
+        if (autosaveTaskId != -1) {
+            Bukkit.getScheduler().cancelTask(autosaveTaskId);
+            autosaveTaskId = -1;
+        }
+
+        int minutes = getConfig().getInt("autosave-interval", 10);
+        if (minutes <= 0) return;
+
+        long ticks = minutes * 60L * 20L;
+        autosaveTaskId = Bukkit.getScheduler().scheduleSyncRepeatingTask(this, () -> claimManager.saveClaims(), ticks, ticks);
     }
 
     @Override
@@ -80,12 +109,27 @@ public class OnlyClaim extends JavaPlugin {
 
     // --- SISTEMA DI VISUALIZZAZIONE PARTICELLE ---
 
+    /** Durata massima di /oc view (la selezione con il tool invece resta finché non si crea il claim). */
+    private static final int VIEW_DURATION_SECONDS = 60;
+
+    /**
+     * Particelle della selezione con il tool: restano attive finché il claim non viene creato
+     * o la selezione non viene cancellata.
+     */
     public void startVisualizer(Player player, Location p1, Location p2, Color color) {
+        startVisualizer(player, p1, p2, color, 0);
+    }
+
+    /**
+     * @param durationSeconds dopo quanti secondi spegnere le particelle (0 = mai)
+     */
+    private void startVisualizer(Player player, Location p1, Location p2, Color color, int durationSeconds) {
         UUID uuid = player.getUniqueId();
         stopVisualizer(uuid);
 
+        int[] runs = {0};
         int taskId = Bukkit.getScheduler().scheduleSyncRepeatingTask(this, () -> {
-            if (!player.isOnline()) {
+            if (!player.isOnline() || (durationSeconds > 0 && runs[0]++ >= durationSeconds)) {
                 stopVisualizer(uuid);
                 return;
             }
@@ -95,15 +139,45 @@ public class OnlyClaim extends JavaPlugin {
         particleTasks.put(uuid, taskId);
     }
 
+    /**
+     * Mostra i confini di un claim (/oc view o click nella GUI).
+     * Si spegne dopo VIEW_DURATION_SECONDS o quando il giocatore esce dal claim.
+     *
+     * @return false se il claim è in un altro mondo (il messaggio viene già inviato)
+     */
+    public boolean viewClaim(Player player, Claim claim) {
+        World world = claim.getWorld();
+        if (world == null || !world.equals(player.getWorld())) {
+            player.sendMessage(configManager.getMessage("view-other-world").replace("{name}", claim.getName()));
+            return false;
+        }
+
+        Location loc1 = new Location(world, claim.getMinX(), 0, claim.getMinZ());
+        Location loc2 = new Location(world, claim.getMaxX(), 0, claim.getMaxZ());
+        startVisualizer(player, loc1, loc2, Color.LIME, VIEW_DURATION_SECONDS);
+        viewedClaims.put(player.getUniqueId(), claim);
+
+        player.sendMessage(configManager.getMessage("viewing-claim").replace("{name}", claim.getName()));
+        return true;
+    }
+
+    /** Claim che il giocatore sta visualizzando con /oc view (null se nessuno). */
+    public Claim getViewedClaim(UUID uuid) {
+        return viewedClaims.get(uuid);
+    }
+
     public void stopVisualizer(UUID uuid) {
-        if (particleTasks.containsKey(uuid)) {
-            Bukkit.getScheduler().cancelTask(particleTasks.get(uuid));
-            particleTasks.remove(uuid);
+        viewedClaims.remove(uuid);
+        Integer taskId = particleTasks.remove(uuid);
+        if (taskId != null) {
+            Bukkit.getScheduler().cancelTask(taskId);
         }
     }
 
     public void spawnBorderParticles(Player player, Location p1, Location p2, Color color) {
         if (p1 == null || p2 == null) return;
+        // Le particelle si vedono solo se il giocatore è nello stesso mondo del bordo
+        if (p1.getWorld() != null && !p1.getWorld().equals(player.getWorld())) return;
 
         double minX = Math.min(p1.getX(), p2.getX());
         double maxX = Math.max(p1.getX(), p2.getX()) + 1;
@@ -123,6 +197,37 @@ public class OnlyClaim extends JavaPlugin {
         }
     }
 
+    // --- STRUMENTO DI CLAIM ---
+
+    /**
+     * Crea lo strumento di claim, marcato con un tag invisibile: viene riconosciuto
+     * anche se nel file di lingua cambiano nome o descrizione.
+     */
+    @SuppressWarnings("deprecation")
+    public ItemStack createClaimTool() {
+        ItemStack tool = new ItemStack(Material.GOLDEN_HOE);
+        ItemMeta meta = tool.getItemMeta();
+        if (meta != null) {
+            meta.setDisplayName(configManager.getMessageRaw("claim-tool-name"));
+            meta.setLore(configManager.getMessageLines("claim-tool-lore"));
+            meta.getPersistentDataContainer().set(claimToolKey, PersistentDataType.BYTE, (byte) 1);
+            tool.setItemMeta(meta);
+        }
+        return tool;
+    }
+
+    /**
+     * true se l'oggetto è lo strumento di claim (tag invisibile, oppure nome per gli strumenti
+     * dati dalle versioni precedenti).
+     */
+    @SuppressWarnings("deprecation")
+    public boolean isClaimTool(ItemStack item) {
+        if (item == null || item.getType() != Material.GOLDEN_HOE || !item.hasItemMeta()) return false;
+        ItemMeta meta = item.getItemMeta();
+        if (meta.getPersistentDataContainer().has(claimToolKey, PersistentDataType.BYTE)) return true;
+        return meta.getDisplayName().equals(configManager.getMessageRaw("claim-tool-name"));
+    }
+
     // --- UTILS ---
 
     public void playSound(Player player, Sound sound) {
@@ -136,10 +241,6 @@ public class OnlyClaim extends JavaPlugin {
     public void clearSelection(UUID uuid) {
         if (claimToolListener != null) claimToolListener.getSelections().remove(uuid);
         stopVisualizer(uuid);
-    }
-
-    public boolean hasActiveVisualizer(UUID uuid) {
-        return particleTasks.containsKey(uuid);
     }
 
     // --- GETTER ---

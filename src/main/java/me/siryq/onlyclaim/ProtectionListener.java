@@ -12,7 +12,19 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.Hanging;
 import org.bukkit.entity.Monster;
 import org.bukkit.entity.Player;
+import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Projectile;
+import org.bukkit.entity.Tameable;
+import org.bukkit.block.data.Directional;
+import org.bukkit.event.block.BlockDispenseEvent;
+import org.bukkit.event.entity.AreaEffectCloudApplyEvent;
+import org.bukkit.event.entity.PotionSplashEvent;
+import org.bukkit.event.player.PlayerFishEvent;
+import org.bukkit.event.vehicle.VehicleDamageEvent;
+import org.bukkit.event.vehicle.VehicleDestroyEvent;
+import org.bukkit.event.world.StructureGrowEvent;
+import org.bukkit.potion.PotionEffect;
+import org.bukkit.potion.PotionEffectTypeCategory;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -40,6 +52,7 @@ import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.inventory.ItemStack;
 
+import java.util.ArrayList;
 import java.util.List;
 
 public class ProtectionListener implements Listener {
@@ -151,7 +164,10 @@ public class ProtectionListener implements Listener {
                 || type == Material.HONEYCOMB
                 || type == Material.BRUSH
                 || type == Material.ARMOR_STAND
-                || type == Material.END_CRYSTAL;
+                || type == Material.END_CRYSTAL
+                || name.endsWith("_BOAT")
+                || name.endsWith("_RAFT")
+                || name.endsWith("MINECART");
     }
 
     // =====================================================================
@@ -262,9 +278,87 @@ public class ProtectionListener implements Listener {
         }
     }
 
+    /** Pozioni da lancio dannose su giocatori in zone con pvp disattivato. */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onPotionSplash(PotionSplashEvent event) {
+        if (!(event.getPotion().getShooter() instanceof Player thrower)) return;
+        if (!isHarmful(event.getPotion().getEffects())) return;
+
+        for (LivingEntity target : event.getAffectedEntities()) {
+            if (target instanceof Player victim && !victim.equals(thrower) && !isPvpAllowedBetween(thrower, victim)) {
+                event.setIntensity(target, 0);
+            }
+        }
+    }
+
+    /** Pozioni persistenti (nuvole) dannose su giocatori in zone con pvp disattivato. */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onLingeringPotion(AreaEffectCloudApplyEvent event) {
+        if (!(event.getEntity().getSource() instanceof Player thrower)) return;
+
+        List<PotionEffect> effects = new ArrayList<>(event.getEntity().getCustomEffects());
+        if (event.getEntity().getBasePotionType() != null) {
+            effects.addAll(event.getEntity().getBasePotionType().getPotionEffects());
+        }
+        if (!isHarmful(effects)) return;
+
+        event.getAffectedEntities().removeIf(target ->
+                target instanceof Player victim && !victim.equals(thrower) && !isPvpAllowedBetween(thrower, victim));
+    }
+
+    /** Canna da pesca usata per tirare un giocatore in una zona con pvp disattivato. */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onFishPlayer(PlayerFishEvent event) {
+        if (!(event.getCaught() instanceof Player victim)) return;
+        Player fisher = event.getPlayer();
+        if (victim.equals(fisher)) return;
+
+        if (!isPvpAllowedBetween(fisher, victim)) {
+            event.setCancelled(true);
+        }
+    }
+
+    /** Barche e carrelli: colpirli dentro un claim altrui richiede block-break. */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onVehicleDamage(VehicleDamageEvent event) {
+        Player player = resolvePlayer(event.getAttacker());
+        if (player == null) return;
+        if (canDoAction(player, event.getVehicle().getLocation(), "block-break")) return;
+
+        event.setCancelled(true);
+        denyBuild(player);
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onVehicleDestroy(VehicleDestroyEvent event) {
+        Player player = resolvePlayer(event.getAttacker());
+        if (player == null) return;
+        if (canDoAction(player, event.getVehicle().getLocation(), "block-break")) return;
+
+        event.setCancelled(true);
+    }
+
     // =====================================================================
-    // AMBIENTE (pistoni, liquidi, fuoco, esplosioni)
+    // AMBIENTE (pistoni, liquidi, fuoco, esplosioni, dispenser, alberi)
     // =====================================================================
+
+    /** Dispenser fuori dal claim che sparano lava, acqua, fuoco o altro verso l'interno. */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onDispense(BlockDispenseEvent event) {
+        if (!(event.getBlock().getBlockData() instanceof Directional directional)) return;
+
+        Block target = event.getBlock().getRelative(directional.getFacing());
+        if (crossesIntoForeignClaim(event.getBlock().getLocation(), target.getLocation())) {
+            event.setCancelled(true);
+        }
+    }
+
+    /** Alberi e funghi giganti che crescendo entrerebbero in un claim altrui. */
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    public void onStructureGrow(StructureGrowEvent event) {
+        Location origin = event.getLocation();
+        event.getBlocks().removeIf(state -> crossesIntoForeignClaim(origin, state.getLocation()));
+    }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onPistonExtend(BlockPistonExtendEvent event) {
@@ -396,9 +490,6 @@ public class ProtectionListener implements Listener {
                     .replace("{owner}", ownerName);
 
             player.sendTitle(title, sub, 10, 40, 10);
-
-            // Pulizia visualizzatori gialli di selezione
-            plugin.stopVisualizer(player.getUniqueId());
         }
 
         // CASO 2: Uscita da un claim verso la zona libera
@@ -407,11 +498,14 @@ public class ProtectionListener implements Listener {
             String sub = plugin.getConfigManager().getMessageRaw("exit-claim-subtitle");
 
             player.sendTitle(title, sub, 10, 40, 10);
+        }
 
-            if (plugin.hasActiveVisualizer(player.getUniqueId())) {
-                plugin.stopVisualizer(player.getUniqueId());
-                player.sendMessage(plugin.getConfigManager().getMessage("view-stopped-exit"));
-            }
+        // /oc view si spegne quando si esce dal claim visualizzato
+        // (le particelle della selezione con il tool invece restano)
+        Claim viewed = plugin.getViewedClaim(player.getUniqueId());
+        if (viewed != null && viewed.contains(event.getFrom()) && !viewed.contains(event.getTo())) {
+            plugin.stopVisualizer(player.getUniqueId());
+            player.sendMessage(plugin.getConfigManager().getMessage("view-stopped-exit"));
         }
     }
 
@@ -443,6 +537,18 @@ public class ProtectionListener implements Listener {
         return claim.getFlag(flag, plugin.getConfigManager().getDefaultFlag(flag));
     }
 
+    /** Il pvp tra due giocatori è permesso solo se lo è sia nella zona dell'attaccante sia in quella della vittima. */
+    private boolean isPvpAllowedBetween(Player attacker, Player victim) {
+        return isPvpAllowed(attacker.getLocation()) && isPvpAllowed(victim.getLocation());
+    }
+
+    private boolean isHarmful(java.util.Collection<PotionEffect> effects) {
+        for (PotionEffect effect : effects) {
+            if (effect.getType().getCategory() == PotionEffectTypeCategory.HARMFUL) return true;
+        }
+        return false;
+    }
+
     private boolean isPvpAllowed(Location loc) {
         Claim claim = plugin.getClaimManager().getClaimAt(loc);
         return claim == null || isFlagEnabled(claim, "pvp");
@@ -464,6 +570,8 @@ public class ProtectionListener implements Listener {
     private Player resolvePlayer(Entity entity) {
         if (entity instanceof Player p) return p;
         if (entity instanceof Projectile projectile && projectile.getShooter() instanceof Player shooter) return shooter;
+        // Animali addomesticati (es. lupi): conta il loro padrone
+        if (entity instanceof Tameable tameable && tameable.getOwner() instanceof Player owner) return owner;
         return null;
     }
 

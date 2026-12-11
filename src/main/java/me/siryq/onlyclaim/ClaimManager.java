@@ -5,6 +5,9 @@ import org.bukkit.Location;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
 import java.io.*;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 
 public class ClaimManager {
@@ -15,16 +18,23 @@ public class ClaimManager {
     private final OnlyClaim plugin;
     private List<Claim> claims;
     private final File dataFile;
+    private final File backupFile;
+    private final File tempFile;
 
     public ClaimManager(OnlyClaim plugin) {
         this.plugin = plugin;
         this.claims = new ArrayList<>();
         this.dataFile = new File(plugin.getDataFolder(), "claims.dat");
+        this.backupFile = new File(plugin.getDataFolder(), "claims.dat.bak");
+        this.tempFile = new File(plugin.getDataFolder(), "claims.dat.tmp");
         loadClaims();
     }
 
     /**
-     * Salva la lista dei claim in formato binario .dat
+     * Salva la lista dei claim in formato binario .dat in modo sicuro:
+     * 1. scrive in claims.dat.tmp (se il server si spegne a metà, claims.dat resta intatto)
+     * 2. copia l'ultimo claims.dat valido in claims.dat.bak
+     * 3. sostituisce claims.dat con il file appena scritto
      */
     public void saveClaims() {
         // Gestione corretta della creazione cartella con controllo errore
@@ -35,29 +45,81 @@ public class ClaimManager {
             }
         }
 
-        try (ObjectOutputStream oos = new ObjectOutputStream(new FileOutputStream(dataFile))) {
+        try (ObjectOutputStream oos = new ObjectOutputStream(new FileOutputStream(tempFile))) {
             oos.writeObject(claims);
+        } catch (IOException e) {
+            plugin.getLogger().severe("Errore critico nel salvataggio claims.dat: " + e.getMessage());
+            return;
+        }
+
+        try {
+            // claims.dat qui è sempre valido: se era illeggibile è stato messo da parte da loadClaims()
+            if (dataFile.exists()) {
+                Files.copy(dataFile.toPath(), backupFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
+            try {
+                Files.move(tempFile.toPath(), dataFile.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tempFile.toPath(), dataFile.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException e) {
             plugin.getLogger().severe("Errore critico nel salvataggio claims.dat: " + e.getMessage());
         }
     }
 
-    @SuppressWarnings("unchecked")
+    /**
+     * Carica claims.dat. Se è illeggibile avvisa in console, lo mette da parte
+     * (claims.dat.corrupt-<data>) e carica i claim da claims.dat.bak.
+     * Il prossimo salvataggio ricrea claims.dat senza toccare il backup.
+     */
     private void loadClaims() {
-        if (!dataFile.exists()) return;
-
-        try (ObjectInputStream ois = new ObjectInputStream(new FileInputStream(dataFile))) {
-            Object obj = ois.readObject();
-            if (obj instanceof List) {
-                this.claims = (List<Claim>) obj;
+        if (dataFile.exists()) {
+            try {
+                this.claims = readClaims(dataFile);
                 plugin.getLogger().info("Database caricato: " + claims.size() + " claim attivi.");
+                fixDuplicateNames();
+                return;
+            } catch (IOException | ClassNotFoundException | ClassCastException e) {
+                plugin.getLogger().severe("Impossibile leggere claims.dat: il file potrebbe essere corrotto (" + e.getMessage() + ").");
+                setAsideCorruptFile();
             }
-        } catch (IOException | ClassNotFoundException e) {
-            plugin.getLogger().severe("Impossibile leggere claims.dat. Il file potrebbe essere corrotto.");
-            this.claims = new ArrayList<>();
         }
 
-        fixDuplicateNames();
+        if (backupFile.exists()) {
+            try {
+                this.claims = readClaims(backupFile);
+                plugin.getLogger().warning("Claim caricati dal backup claims.dat.bak: " + claims.size() + " claim attivi.");
+                fixDuplicateNames();
+                return;
+            } catch (IOException | ClassNotFoundException | ClassCastException e) {
+                plugin.getLogger().severe("Impossibile leggere anche il backup claims.dat.bak (" + e.getMessage() + ").");
+            }
+        }
+
+        this.claims = new ArrayList<>();
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Claim> readClaims(File file) throws IOException, ClassNotFoundException {
+        try (ObjectInputStream ois = new ObjectInputStream(new FileInputStream(file))) {
+            Object obj = ois.readObject();
+            if (!(obj instanceof List)) throw new IOException("contenuto non valido");
+            return new ArrayList<>((List<Claim>) obj);
+        }
+    }
+
+    /**
+     * Rinomina il claims.dat illeggibile, così il prossimo salvataggio non lo copia sopra il backup buono.
+     */
+    private void setAsideCorruptFile() {
+        String stamp = new java.text.SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
+        File corrupt = new File(plugin.getDataFolder(), "claims.dat.corrupt-" + stamp);
+        try {
+            Files.move(dataFile.toPath(), corrupt.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            plugin.getLogger().warning("Il file illeggibile è stato rinominato in " + corrupt.getName());
+        } catch (IOException e) {
+            plugin.getLogger().severe("Impossibile rinominare claims.dat corrotto: " + e.getMessage());
+        }
     }
 
     /**
