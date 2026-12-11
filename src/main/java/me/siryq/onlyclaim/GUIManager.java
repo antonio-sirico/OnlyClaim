@@ -17,7 +17,7 @@ import org.jetbrains.annotations.NotNull;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 public class GUIManager implements Listener {
@@ -38,12 +38,14 @@ public class GUIManager implements Listener {
      * Identifica i menu del plugin (al posto del titolo) e ricorda pagina e claim mostrati.
      */
     private static final class ClaimMenu implements InventoryHolder {
+        private final UUID owner;            // di chi sono i territori mostrati
         private final Claim parent;          // null = menu principale
         private final int page;
         private final List<Claim> shown;     // claim nella pagina, nell'ordine degli slot
         private Inventory inventory;
 
-        private ClaimMenu(Claim parent, int page, List<Claim> shown) {
+        private ClaimMenu(UUID owner, Claim parent, int page, List<Claim> shown) {
+            this.owner = owner;
             this.parent = parent;
             this.page = page;
             this.shown = shown;
@@ -60,15 +62,16 @@ public class GUIManager implements Listener {
     // =====================================================================
 
     public void openClaimsMenu(Player player) {
-        openClaimsMenu(player, 0);
+        openClaimsMenu(player, player.getUniqueId(), 0);
     }
 
     /**
-     * Menu principale con i territori del giocatore (Grass Blocks).
+     * Menu principale con i territori di 'owner' (Grass Blocks).
+     * Di solito owner è il giocatore stesso; gli admin possono aprire quello di un altro (/oc list <giocatore>).
      */
-    public void openClaimsMenu(Player player, int page) {
+    public void openClaimsMenu(Player player, UUID owner, int page) {
         List<Claim> myClaims = plugin.getClaimManager().getAllClaims().stream()
-                .filter(c -> c.getOwner().equals(player.getUniqueId()))
+                .filter(c -> c.getOwner().equals(owner))
                 .collect(Collectors.toList());
 
         int maxPage = maxPage(myClaims.size());
@@ -76,13 +79,12 @@ public class GUIManager implements Listener {
         List<Claim> pageClaims = pageOf(myClaims, page);
 
         // Totale calcolato come il limite reale: blocchi totali / 256
-        int totalArea = plugin.getClaimManager().getTotalUsedArea(player.getUniqueId());
+        int totalArea = plugin.getClaimManager().getTotalUsedArea(owner);
         String totalUsed = formatChunks(totalArea);
-        int maxLimit = plugin.getClaimManager().getMaxChunksForPlayer(player);
-        String maxLimitStr = (maxLimit == ClaimManager.UNLIMITED) ? "∞" : String.valueOf(maxLimit);
+        String maxLimitStr = getMaxChunksText(owner);
 
         String rawTitle = plugin.getConfigManager().getMessageRaw("gui-main-title");
-        ClaimMenu menu = new ClaimMenu(null, page, pageClaims);
+        ClaimMenu menu = new ClaimMenu(owner, null, page, pageClaims);
         Inventory gui = Bukkit.createInventory(menu, SIZE, rawTitle.isEmpty() ? "I tuoi Territori" : rawTitle);
         menu.inventory = gui;
 
@@ -116,7 +118,7 @@ public class GUIManager implements Listener {
         List<Claim> pageSubs = pageOf(subs, page);
 
         String rawTitle = plugin.getConfigManager().getMessageRaw("gui-sub-title").replace("{parent}", parent.getName());
-        ClaimMenu menu = new ClaimMenu(parent, page, pageSubs);
+        ClaimMenu menu = new ClaimMenu(parent.getOwner(), parent, page, pageSubs);
         Inventory gui = Bukkit.createInventory(menu, SIZE, rawTitle.isEmpty() ? "Sottoclaim" : rawTitle);
         menu.inventory = gui;
 
@@ -199,7 +201,7 @@ public class GUIManager implements Listener {
                     player.closeInventory();
                 } else {
                     plugin.playSound(player, Sound.UI_BUTTON_CLICK);
-                    openClaimsMenu(player);
+                    openClaimsMenu(player, menu.owner, 0);
                 }
             }
             default -> { }
@@ -217,7 +219,7 @@ public class GUIManager implements Listener {
     private void changePage(Player player, ClaimMenu menu, int newPage) {
         plugin.playSound(player, Sound.UI_BUTTON_CLICK);
         if (menu.parent == null) {
-            openClaimsMenu(player, newPage);
+            openClaimsMenu(player, menu.owner, newPage);
         } else {
             openSubClaimsMenu(player, menu.parent, newPage);
         }
@@ -242,8 +244,19 @@ public class GUIManager implements Listener {
      * Stesso calcolo del limite, così i numeri mostrati tornano sempre.
      */
     private String formatChunks(int area) {
-        if (area % 256 == 0) return String.valueOf(area / 256);
-        return String.format(Locale.ROOT, "%.1f", area / 256.0);
+        return ClaimManager.formatChunks(area);
+    }
+
+    /**
+     * Limite di chunk del proprietario: "∞" per le zone del server o senza limite,
+     * "?" se il proprietario è offline (i suoi permessi non sono leggibili).
+     */
+    private String getMaxChunksText(UUID owner) {
+        if (ClaimManager.SERVER_UUID.equals(owner)) return "∞";
+        Player online = Bukkit.getPlayer(owner);
+        if (online == null) return "?";
+        int max = plugin.getClaimManager().getMaxChunksForPlayer(online);
+        return max == ClaimManager.UNLIMITED ? "∞" : String.valueOf(max);
     }
 
     @SuppressWarnings("deprecation")

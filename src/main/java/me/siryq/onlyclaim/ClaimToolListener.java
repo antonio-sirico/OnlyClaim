@@ -41,7 +41,13 @@ public class ClaimToolListener implements Listener {
         selections.putIfAbsent(uuid, new Location[2]);
         Location[] currentSel = selections.get(uuid);
 
-        // 3. Gestione Sinistro (Pos 1) e Destro (Pos 2)
+        // 3. Il nuovo punto deve restare nel limite dei chunk rispetto all'altro punto già scelto.
+        //    Se lo supera viene rifiutato e l'altro punto resta selezionato.
+        boolean isPos1 = event.getAction() == Action.LEFT_CLICK_BLOCK;
+        Location otherPoint = isPos1 ? currentSel[1] : currentSel[0];
+        if (otherPoint != null && exceedsLimit(player, otherPoint, clickedLoc)) return;
+
+        // Gestione Sinistro (Pos 1) e Destro (Pos 2)
         if (event.getAction() == Action.LEFT_CLICK_BLOCK) {
             currentSel[0] = clickedLoc;
             player.sendMessage(plugin.getConfigManager().getMessage("pos-1-set"));
@@ -65,7 +71,49 @@ public class ClaimToolListener implements Listener {
             for (String line : summary) {
                 player.sendMessage(line.replace("{name}", nameToShow));
             }
+
+            // Chunk della selezione e chunk ancora disponibili per il giocatore
+            ClaimManager cm = plugin.getClaimManager();
+            int area = (Math.abs(currentSel[0].getBlockX() - currentSel[1].getBlockX()) + 1)
+                    * (Math.abs(currentSel[0].getBlockZ() - currentSel[1].getBlockZ()) + 1);
+            int maxChunks = cm.getMaxChunksForPlayer(player);
+            String available = maxChunks == ClaimManager.UNLIMITED
+                    ? "∞"
+                    : ClaimManager.formatChunks(Math.max(0, maxChunks * 256 - cm.getTotalUsedArea(uuid)));
+
+            player.sendMessage(plugin.getConfigManager().getMessage("selection-budget")
+                    .replace("{chunks}", ClaimManager.formatChunks(area))
+                    .replace("{available}", available));
         }
+    }
+
+    /**
+     * true (e messaggio al giocatore) se il rettangolo tra i due punti supera i chunk disponibili.
+     * Stesso calcolo della guida visiva: se il punto è dentro il bordo rosso, qui viene accettato.
+     * Non si applica ai sottoclaim (primo punto dentro un proprio claim), che non consumano chunk.
+     */
+    private boolean exceedsLimit(Player player, Location anchor, Location newPoint) {
+        if (!anchor.getWorld().equals(newPoint.getWorld())) return false; // gestito alla creazione
+
+        ClaimManager cm = plugin.getClaimManager();
+        Claim editing = plugin.getResizeTarget(player.getUniqueId());
+        if (editing != null) {
+            if (editing.isSubClaim()) return false; // i sottoclaim non consumano chunk
+        } else {
+            Claim ownClaim = cm.getMainClaimAt(anchor);
+            if (ownClaim != null && ownClaim.getOwner().equals(player.getUniqueId())) return false;
+        }
+
+        int area = (Math.abs(anchor.getBlockX() - newPoint.getBlockX()) + 1)
+                * (Math.abs(anchor.getBlockZ() - newPoint.getBlockZ()) + 1);
+        if (cm.fitsLimit(player, area, editing)) return false;
+        int available = cm.getAvailableArea(player, editing);
+
+        player.sendMessage(plugin.getConfigManager().getMessage("selection-too-big")
+                .replace("{needed}", ClaimManager.formatChunks(area))
+                .replace("{available}", ClaimManager.formatChunks(available)));
+        plugin.playSound(player, org.bukkit.Sound.ENTITY_VILLAGER_NO);
+        return true;
     }
 
     /**

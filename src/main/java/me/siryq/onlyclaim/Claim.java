@@ -22,12 +22,17 @@ public class Claim implements Serializable {
     private String name;
     private final String worldName;
 
-    private final int minX, minZ;
-    private final int maxX, maxZ;
+    private int minX, minZ;
+    private int maxX, maxZ;
 
     private final Map<String, Boolean> flags;
     private final List<Claim> subClaims;
     private final boolean isSubClaim;
+
+    // Home impostata con /oc sethome (null = centro del claim). Campi aggiunti nella 1.7.0:
+    // i claim salvati con le versioni precedenti li caricano come null.
+    private Double homeX, homeY, homeZ;
+    private Float homeYaw, homePitch;
 
     public Claim(UUID owner, String name, Location pos1, Location pos2, boolean isSubClaim) {
         this.owner = owner;
@@ -68,6 +73,56 @@ public class Claim implements Serializable {
     }
 
     /**
+     * Nuovi confini del claim (/oc resize). La home viene rimossa se finisce fuori dall'area.
+     */
+    public void setBounds(Location pos1, Location pos2) {
+        this.minX = Math.min(pos1.getBlockX(), pos2.getBlockX());
+        this.minZ = Math.min(pos1.getBlockZ(), pos2.getBlockZ());
+        this.maxX = Math.max(pos1.getBlockX(), pos2.getBlockX());
+        this.maxZ = Math.max(pos1.getBlockZ(), pos2.getBlockZ());
+
+        Location home = getHome();
+        if (home != null && !contains(home)) clearHome();
+    }
+
+    /** true se la home impostata finirebbe fuori dai confini indicati (false se non c'è una home). */
+    public boolean isHomeOutside(int minX, int minZ, int maxX, int maxZ) {
+        if (homeX == null || homeZ == null) return false;
+        int hx = (int) Math.floor(homeX);
+        int hz = (int) Math.floor(homeZ);
+        return hx < minX || hx > maxX || hz < minZ || hz > maxZ;
+    }
+
+    /** true se l'intero claim 'other' è contenuto nei confini indicati. */
+    public static boolean fitsInside(Claim other, int minX, int minZ, int maxX, int maxZ) {
+        return other.minX >= minX && other.maxX <= maxX && other.minZ >= minZ && other.maxZ <= maxZ;
+    }
+
+    // --- HOME ---
+
+    public void setHome(Location loc) {
+        this.homeX = loc.getX();
+        this.homeY = loc.getY();
+        this.homeZ = loc.getZ();
+        this.homeYaw = loc.getYaw();
+        this.homePitch = loc.getPitch();
+    }
+
+    public void clearHome() {
+        this.homeX = this.homeY = this.homeZ = null;
+        this.homeYaw = this.homePitch = null;
+    }
+
+    /** Home impostata dal proprietario, o null se non c'è (o il mondo non è caricato). */
+    public Location getHome() {
+        if (homeX == null || homeY == null || homeZ == null) return null;
+        World world = getWorld();
+        if (world == null) return null;
+        return new Location(world, homeX, homeY, homeZ,
+                homeYaw == null ? 0f : homeYaw, homePitch == null ? 0f : homePitch);
+    }
+
+    /**
      * Calcola l'area 2D (superficie).
      */
     public int getArea() {
@@ -77,6 +132,11 @@ public class Claim implements Serializable {
     // --- FLAGS ---
     public boolean getFlag(String flag, boolean defaultValue) {
         return flags.getOrDefault(flag, defaultValue);
+    }
+
+    /** true se la flag è stata impostata con /oc flag (altrimenti vale il default del config). */
+    public boolean isFlagSet(String flag) {
+        return flags.containsKey(flag);
     }
 
     public void setFlag(String flag, boolean value) {

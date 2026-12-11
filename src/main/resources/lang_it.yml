@@ -148,3 +148,65 @@ help-flag: " &b/oc flag [nome] <flag> <true|false> &7- Imposta i permessi dei vi
 help-view: " &b/oc view [nome] &7- Visualizza i confini"
 help-rtp: " &b/oc rtp &7- Teletrasporto casuale"
 help-reload: " &b/oc reload &7- Ricarica configurazione (Admin)"
+# ------------------------------------------
+# Informazioni Territorio (/oc info)
+# ------------------------------------------
+info-header: "&8&m--------&r &b{name} &8&m--------"
+info-lines:
+  - "&7Proprietario: &f{owner}"
+  - "&7Tipo: &f{type}"
+  - "&7Mondo: &f{world} &8(&f{x1}, {z1} &8→ &f{x2}, {z2}&8)"
+  - "&7Dimensione: &f{chunks} chunk"
+  - "&7Sottoclaim: &f{subs}"
+  - "&7Home: &f{home}"
+  - "&7Permessi visitatori:"
+info-flag-line: " &8- &7{flag}: {value}"
+info-flag-true: "&aSì"
+info-flag-false: "&cNo"
+info-flag-default: " &8(default)"
+info-type-claim: "Territorio"
+info-type-subclaim: "Sottoclaim di {parent}"
+info-type-server: "Zona del server"
+info-home-set: "impostata"
+info-home-center: "centro del territorio"
+
+# ------------------------------------------
+# Home, Ridimensionamento e Regole
+# ------------------------------------------
+home-set: "&aHome del territorio &f{name} &aimpostata qui."
+home-warmup: "&eTeletrasporto tra &6{seconds} &esecondi, non muoverti..."
+home-cancelled-moved: "&cTeletrasporto annullato: ti sei mosso."
+claim-resized: "&aTerritorio &f{name} &aridimensionato (&f{chunks} chunk&a)."
+resize-wrong-world: "&cLa selezione deve essere nello stesso mondo del territorio."
+resize-started: "&eRidimensionamento di &f{name}&e: seleziona i due nuovi angoli con lo strumento (anche altrove per spostarlo), poi usa &6/oc resize &eo &6/oc confirm&e."
+resize-confirm-header: "&eRidimensionando &f{name}&e:"
+resize-lose-subclaims: " &8- &cverranno eliminati i sottoclaim: &f{subs}"
+resize-lose-home: " &8- &cla home finisce fuori e tornerà al centro del territorio"
+resize-confirm-repeat: "&eRipeti il comando entro &6{seconds} &esecondi per confermare."
+delete-confirm: "&eIl territorio &f{name} &eha &f{subs} &esottoclaim che verranno eliminati. Ripeti il comando entro &6{seconds} &esecondi per confermare."
+world-disabled: "&cNon puoi creare territori in questo mondo."
+claim-too-small: "&cIl territorio è troppo piccolo! Ogni lato deve essere di almeno &f{min} &cblocchi."
+limit-exceeded-chunks: "&7Richiesti: &f{needed} &7chunk - Disponibili: &f{available}"
+selection-budget: "&7Area: &f{chunks} chunk &8| &7Disponibili: &f{available} chunk"
+
+# ------------------------------------------
+# Admin
+# ------------------------------------------
+server-owner-name: "Server"
+adminclaim-usage: "&cUtilizzo: /oc adminclaim <nome>"
+player-no-claims: "&cIl giocatore &f{player} &cnon ha territori."
+help-info: " &b/oc info [nome] &7- Informazioni e permessi del territorio"
+help-sethome: " &b/oc sethome &7- Imposta la home del territorio in cui ti trovi"
+help-resize: " &b/oc resize [nome] &7- Ridimensiona o sposta un territorio"
+help-adminclaim: " &b/oc adminclaim <nome> &7- Crea una zona protetta del server (Admin)"
+
+# ------------------------------------------
+# Guida durante la selezione (barra sopra l'hotbar)
+# ------------------------------------------
+guide-limit: "{status} &7Area: &f{width}x{length} &8(&f{chunks} chunk&8) &7- Disponibili: &f{available} chunk"
+guide-resize-prefix: "&e[{name}] "
+guide-ok: "&a✔"
+guide-over: "&c✘"
+guide-unlimited: "&7Area: &f{width}x{length} &8(&f{chunks} chunk&8)"
+guide-subclaim: "&7Sottoclaim in &b{parent} &8- &7Area: &f{width}x{length}"
+selection-too-big: "&cPunto troppo lontano: servono &f{needed} &cchunk, disponibili &f{available}&c. L'altro punto resta selezionato."

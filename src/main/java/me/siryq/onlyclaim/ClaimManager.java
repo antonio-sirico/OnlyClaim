@@ -2,6 +2,7 @@ package me.siryq.onlyclaim;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
 import java.io.*;
@@ -14,6 +15,9 @@ public class ClaimManager {
 
     /** Valore usato nel config.yml per indicare "nessun limite". */
     public static final int UNLIMITED = -1;
+
+    /** Proprietario delle zone protette del server (/oc adminclaim): non contano nei limiti di nessuno. */
+    public static final UUID SERVER_UUID = new UUID(0L, 0L);
 
     private final OnlyClaim plugin;
     private List<Claim> claims;
@@ -187,7 +191,15 @@ public class ClaimManager {
      * Verifica se un rettangolo si sovrappone (anche parzialmente) a un claim principale esistente.
      */
     public boolean isOverlapping(String world, int minX, int minZ, int maxX, int maxZ) {
+        return isOverlapping(world, minX, minZ, maxX, maxZ, null);
+    }
+
+    /**
+     * Come sopra, ignorando il claim 'exclude' (usato da /oc resize per il claim che si sta ridimensionando).
+     */
+    public boolean isOverlapping(String world, int minX, int minZ, int maxX, int maxZ, Claim exclude) {
         for (Claim claim : claims) {
+            if (claim == exclude) continue;
             if (claim.intersects(world, minX, minZ, maxX, maxZ)) return true;
         }
         return false;
@@ -219,7 +231,28 @@ public class ClaimManager {
     }
 
     public String getOwnerName(UUID owner) {
+        if (SERVER_UUID.equals(owner)) return plugin.getConfigManager().getMessageRaw("server-owner-name");
         return Bukkit.getOfflinePlayer(owner).getName();
+    }
+
+    /** Claim principale che contiene il sottoclaim indicato (null se non trovato). */
+    public Claim getParent(Claim sub) {
+        for (Claim main : claims) {
+            if (main.getSubClaims().contains(sub)) return main;
+        }
+        return null;
+    }
+
+    /**
+     * Chunk occupati da un'area in blocchi (256 blocchi = 1 chunk), es. "4" oppure "1.5".
+     */
+    public static String formatChunks(int area) {
+        if (area % 256 == 0) return String.valueOf(area / 256);
+        return String.format(Locale.ROOT, "%.1f", area / 256.0);
+    }
+
+    public boolean isServerClaim(Claim claim) {
+        return SERVER_UUID.equals(claim.getOwner());
     }
 
     /**
@@ -392,16 +425,90 @@ public class ClaimManager {
     }
 
     /**
+     * Blocchi ancora disponibili per nuovi territori (UNLIMITED se il giocatore non ha limiti).
+     * È lo stesso calcolo usato dalla guida visiva della selezione e dalla creazione dei claim.
+     */
+    public int getAvailableArea(Player player) {
+        int maxChunks = getMaxChunksForPlayer(player);
+        if (maxChunks == UNLIMITED) return UNLIMITED;
+        return Math.max(0, maxChunks * 256 - getTotalUsedArea(player.getUniqueId()));
+    }
+
+    /**
+     * Blocchi disponibili per la selezione in corso. Se il giocatore sta ridimensionando/spostando
+     * un proprio claim principale ('editing'), i chunk di quel claim contano come liberi.
+     */
+    public int getAvailableArea(Player player, Claim editing) {
+        int available = getAvailableArea(player);
+        if (available == UNLIMITED) return UNLIMITED;
+        if (editing != null && !editing.isSubClaim() && editing.getOwner().equals(player.getUniqueId())) {
+            available += editing.getArea();
+        }
+        return available;
+    }
+
+    /**
+     * Unico controllo del limite: usato dal bordo visivo, dal secondo punto dello strumento,
+     * dalla creazione e dal ridimensionamento, così danno sempre la stessa risposta.
+     */
+    public boolean fitsLimit(Player player, int area, Claim editing) {
+        int available = getAvailableArea(player, editing);
+        return available == UNLIMITED || area <= available;
+    }
+
+    /** true se il claim (principale o sottoclaim) esiste ancora. */
+    public boolean isRegistered(Claim claim) {
+        return claims.contains(claim) || getParent(claim) != null;
+    }
+
+    /**
+     * Profondità massima (in blocchi, escluso il punto di partenza) raggiungibile lungo un asse
+     * quando sull'altro asse ci si è spostati di 'offset' blocchi, restando entro 'availableArea'.
+     * Esempio: 1024 blocchi disponibili e offset 31 -> 31 (rettangolo 32x32).
+     *
+     * @return -1 se con quello spostamento non c'è nessuna posizione valida
+     */
+    public static int maxReach(int availableArea, int offset) {
+        return availableArea / (Math.abs(offset) + 1) - 1;
+    }
+
+    /**
      * Verifica se il giocatore può claimare un'area aggiuntiva.
      */
     public boolean canClaimMore(Player player, int areaRichiesta) {
-        int maxChunks = getMaxChunksForPlayer(player);
-        if (maxChunks == UNLIMITED) return true;
+        return fitsLimit(player, areaRichiesta, null);
+    }
 
-        int maxBlocksAllowed = maxChunks * 256;
-        int currentArea = getTotalUsedArea(player.getUniqueId());
+    /**
+     * Elimina i claim dei giocatori che non entrano nel server da più di 'days' giorni.
+     * Le zone del server e i giocatori mai entrati (dati mancanti) non vengono toccati.
+     *
+     * @return numero di territori eliminati
+     */
+    public int removeExpiredClaims(int days) {
+        if (days <= 0) return 0;
 
-        return (currentArea + areaRichiesta) <= maxBlocksAllowed;
+        long limit = System.currentTimeMillis() - days * 24L * 60L * 60L * 1000L;
+        List<Claim> expired = new ArrayList<>();
+
+        for (Claim claim : claims) {
+            if (isServerClaim(claim)) continue;
+            OfflinePlayer owner = Bukkit.getOfflinePlayer(claim.getOwner());
+            if (owner.isOnline()) continue;
+
+            long lastSeen = owner.getLastSeen();
+            if (lastSeen > 0 && lastSeen < limit) expired.add(claim);
+        }
+
+        if (expired.isEmpty()) return 0;
+
+        for (Claim claim : expired) {
+            plugin.getLogger().info("Territorio scaduto eliminato: " + claim.getName()
+                    + " (proprietario: " + getOwnerName(claim.getOwner()) + ")");
+        }
+        claims.removeAll(expired);
+        saveClaims();
+        return expired.size();
     }
 
     public List<Claim> getAllClaims() {

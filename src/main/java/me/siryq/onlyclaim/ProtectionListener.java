@@ -50,6 +50,7 @@ import org.bukkit.event.player.PlayerBucketFillEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.inventory.ItemStack;
 
 import java.util.ArrayList;
@@ -473,12 +474,19 @@ public class ProtectionListener implements Listener {
                 event.getFrom().getBlockZ() == event.getTo().getBlockZ()) return;
 
         Player player = event.getPlayer();
+
+        // /oc home con attesa: muoversi annulla il teletrasporto
+        if (plugin.hasPendingHome(player.getUniqueId())) {
+            plugin.cancelPendingHome(player.getUniqueId());
+            player.sendMessage(plugin.getConfigManager().getMessage("home-cancelled-moved"));
+        }
+
         Claim fromClaim = plugin.getClaimManager().getClaimAt(event.getFrom());
         Claim toClaim = plugin.getClaimManager().getClaimAt(event.getTo());
 
         // CASO 1: Entrata in un nuovo claim o passaggio tra claim diversi
         if (toClaim != null && (fromClaim == null || !fromClaim.equals(toClaim))) {
-            String ownerName = Bukkit.getOfflinePlayer(toClaim.getOwner()).getName();
+            String ownerName = plugin.getClaimManager().getOwnerName(toClaim.getOwner());
             if (ownerName == null) ownerName = plugin.getConfigManager().getMessageRaw("unknown-player");
 
             String title = plugin.getConfigManager().getMessageRaw("enter-claim-title")
@@ -507,6 +515,13 @@ public class ProtectionListener implements Listener {
             plugin.stopVisualizer(player.getUniqueId());
             player.sendMessage(plugin.getConfigManager().getMessage("view-stopped-exit"));
         }
+    }
+
+    /** Pulizia quando un giocatore esce dal server. */
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        plugin.cancelPendingHome(event.getPlayer().getUniqueId());
+        plugin.stopVisualizer(event.getPlayer().getUniqueId());
     }
 
     // =====================================================================

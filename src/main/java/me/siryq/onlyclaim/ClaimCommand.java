@@ -19,6 +19,15 @@ import java.util.stream.Collectors;
 public class ClaimCommand implements CommandExecutor, TabCompleter {
 
     private static final int MAX_HOME_CHECKS = 300;
+    private static final int DELETE_CONFIRM_SECONDS = 15;
+
+    /** Eliminazioni in attesa di conferma (territori con sottoclaim). */
+    private final Map<UUID, Claim> pendingDeletes = new HashMap<>();
+    private final Map<UUID, Long> pendingDeleteTimes = new HashMap<>();
+
+    /** Ridimensionamenti in attesa di conferma (sottoclaim o home che finirebbero fuori). */
+    private final Map<UUID, String> pendingResizes = new HashMap<>();
+    private final Map<UUID, Long> pendingResizeTimes = new HashMap<>();
 
     private final OnlyClaim plugin;
 
@@ -57,13 +66,11 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             case "flag" -> setClaimFlag(player, args);
             case "rtp" -> plugin.getRtpManager().teleportRandomly(player);
             case "home", "tp" -> teleportToClaim(player, args);
-            case "list" -> {
-                if (!player.hasPermission("onlyclaim.command.list")) {
-                    player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
-                } else {
-                    plugin.getGuiManager().openClaimsMenu(player);
-                }
-            }
+            case "list" -> openList(player, args);
+            case "info" -> showInfo(player, args);
+            case "sethome" -> setHome(player);
+            case "resize" -> resizeClaim(player, args);
+            case "adminclaim" -> createAdminClaim(player, args);
             default -> {
                 // Comando sconosciuto: si mostra l'help invece di dare un altro tool
                 player.sendMessage(plugin.getConfigManager().getMessage("unknown-command"));
@@ -100,8 +107,9 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 
         if (args.length == 1) {
             List<String> subCommands = new ArrayList<>(List.of("create", "confirm", "cancel", "delete", "remove", "subclaim", "view",
-                    "rename", "help", "flag", "rtp", "home", "tp", "list"));
+                    "rename", "help", "flag", "rtp", "home", "tp", "list", "info", "sethome", "resize"));
             if (player.hasPermission("onlyclaim.admin.reload")) subCommands.add("reload");
+            if (plugin.getConfigManager().isAdmin(player)) subCommands.add("adminclaim");
             return filterTabs(subCommands, args[0]);
         }
 
@@ -143,7 +151,12 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         }
 
         // /oc <comando> <nome>  oppure  /oc <comando> <giocatore> <nome> (solo admin)
-        if (List.of("delete", "remove", "home", "tp", "view").contains(sub)) {
+        if (sub.equals("list")) {
+            if (args.length == 2 && admin) return filterTabs(cm.getOwnerNames(player.getUniqueId()), args[1]);
+            return new ArrayList<>();
+        }
+
+        if (List.of("delete", "remove", "home", "tp", "view", "info", "resize").contains(sub)) {
             if (args.length == 2) {
                 List<String> options = new ArrayList<>(ownNames);
                 if (admin) options.addAll(cm.getOwnerNames(player.getUniqueId()));
@@ -280,6 +293,7 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 
         if (!checkMaxClaims(player)) return;
 
+        if (plugin.getResizeTarget(player.getUniqueId()) != null) plugin.clearSelection(player.getUniqueId());
         plugin.setPendingName(player.getUniqueId(), customName);
         if (!hasClaimTool(player)) giveClaimTool(player);
 
@@ -289,6 +303,13 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
     }
 
     private void confirmClaim(Player player) {
+        // Durante un ridimensionamento /oc confirm applica i nuovi confini
+        Claim resizing = plugin.getResizeTarget(player.getUniqueId());
+        if (resizing != null) {
+            applyResize(player, resizing);
+            return;
+        }
+
         String finalName = plugin.getPendingName(player.getUniqueId());
 
         if (finalName == null) {
@@ -310,7 +331,8 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         UUID uuid = player.getUniqueId();
         boolean hadSomething = hasClaimTool(player)
                 || plugin.getSelection(uuid) != null
-                || plugin.getPendingName(uuid) != null;
+                || plugin.getPendingName(uuid) != null
+                || plugin.getResizeTarget(uuid) != null;
 
         if (!hadSomething) {
             player.sendMessage(plugin.getConfigManager().getMessage("nothing-to-cancel"));
@@ -343,6 +365,9 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             return false;
         }
 
+        if (!checkWorldAllowed(player, selection[0])) return false;
+        if (!checkMinSize(player, selection[0], selection[1])) return false;
+
         // Il nome potrebbe essere stato usato nel frattempo per un altro claim del giocatore
         if (plugin.getClaimManager().exists(player.getUniqueId(), name)) {
             player.sendMessage(plugin.getConfigManager().getMessage("claim-already-exists"));
@@ -353,13 +378,8 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         if (!checkMaxClaims(player)) return false;
 
         int area = calculateArea(selection[0], selection[1]);
-        if (!plugin.getClaimManager().canClaimMore(player, area)) {
-            String maxBlocks = String.valueOf(plugin.getClaimManager().getMaxChunksForPlayer(player) * 256);
-            String title = plugin.getConfigManager().getMessageRaw("limit-exceeded");
-            String sub = plugin.getConfigManager().getMessageRaw("limit-exceeded-sub").replace("{max}", maxBlocks);
-
-            player.sendTitle(title, sub, 10, 70, 20);
-            plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
+        if (!plugin.getClaimManager().fitsLimit(player, area, null)) {
+            sendLimitExceeded(player, area, null);
             return false;
         }
 
@@ -404,6 +424,28 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         if (!targetClaim.getOwner().equals(player.getUniqueId()) && !plugin.getConfigManager().isAdmin(player)) {
             player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
             return;
+        }
+
+        // Un territorio con sottoclaim va confermato ripetendo il comando entro DELETE_CONFIRM_SECONDS
+        if (!targetClaim.isSubClaim() && !targetClaim.getSubClaims().isEmpty()) {
+            UUID uuid = player.getUniqueId();
+            Long requestedAt = pendingDeleteTimes.get(uuid);
+            boolean confirmed = pendingDeletes.get(uuid) == targetClaim
+                    && requestedAt != null
+                    && System.currentTimeMillis() - requestedAt <= DELETE_CONFIRM_SECONDS * 1000L;
+
+            if (!confirmed) {
+                pendingDeletes.put(uuid, targetClaim);
+                pendingDeleteTimes.put(uuid, System.currentTimeMillis());
+                player.sendMessage(plugin.getConfigManager().getMessage("delete-confirm")
+                        .replace("{name}", targetClaim.getName())
+                        .replace("{subs}", String.valueOf(targetClaim.getSubClaims().size()))
+                        .replace("{seconds}", String.valueOf(DELETE_CONFIRM_SECONDS)));
+                plugin.playSound(player, Sound.BLOCK_NOTE_BLOCK_BASS);
+                return;
+            }
+            pendingDeletes.remove(uuid);
+            pendingDeleteTimes.remove(uuid);
         }
 
         String name = targetClaim.getName();
@@ -452,15 +494,15 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
             player.sendMessage(plugin.getConfigManager().getMessage("claim-not-found"));
             return;
         }
-        Location destination = findSafeHome(claim, world);
+        // Home impostata con /oc sethome, altrimenti un punto sicuro vicino al centro
+        Location destination = claim.getHome();
+        if (destination == null) destination = findSafeHome(claim, world);
         if (destination == null) {
             player.sendMessage(plugin.getConfigManager().getMessage("home-no-safe-spot").replace("{name}", claim.getName()));
             plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
             return;
         }
-        player.teleport(destination);
-        player.sendMessage(plugin.getConfigManager().getMessage("teleported-to").replace("{name}", claim.getName()));
-        plugin.playSound(player, Sound.ENTITY_ENDERMAN_TELEPORT);
+        plugin.startHomeTeleport(player, destination, claim.getName());
     }
 
     /**
@@ -609,6 +651,365 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
         plugin.playSound(player, Sound.ENTITY_EXPERIENCE_ORB_PICKUP);
     }
 
+    // =====================================================================
+    // NUOVI COMANDI 1.7.0
+    // =====================================================================
+
+    /**
+     * /oc list              -> menu dei propri territori
+     * /oc list <giocatore>  -> menu dei territori di un altro giocatore (solo admin)
+     */
+    private void openList(Player player, String[] args) {
+        if (!player.hasPermission("onlyclaim.command.list")) {
+            player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
+            return;
+        }
+
+        if (args.length < 2 || args[1].equalsIgnoreCase(player.getName())) {
+            plugin.getGuiManager().openClaimsMenu(player);
+            return;
+        }
+
+        if (!plugin.getConfigManager().isAdmin(player)) {
+            player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
+            return;
+        }
+
+        UUID owner = plugin.getClaimManager().findOwnerByName(args[1]);
+        if (owner == null) {
+            player.sendMessage(plugin.getConfigManager().getMessage("player-no-claims").replace("{player}", args[1]));
+            return;
+        }
+        plugin.getGuiManager().openClaimsMenu(player, owner, 0);
+    }
+
+    /**
+     * /oc info [nome] - informazioni e flag del claim in cui ci si trova o di un proprio claim
+     * (gli admin possono usare /oc info <giocatore> <nome>).
+     */
+    private void showInfo(Player player, String[] args) {
+        Claim claim;
+        if (args.length < 2) {
+            claim = plugin.getClaimManager().getClaimAt(player.getLocation());
+            if (claim == null) {
+                player.sendMessage(plugin.getConfigManager().getMessage("not-in-any-claim"));
+                return;
+            }
+        } else {
+            claim = findClaimFromArgs(player, args);
+            if (claim == null) return;
+        }
+
+        ConfigManager cfg = plugin.getConfigManager();
+        ClaimManager cm = plugin.getClaimManager();
+
+        String ownerName = cm.getOwnerName(claim.getOwner());
+        if (ownerName == null) ownerName = cfg.getMessageRaw("unknown-player");
+
+        String type;
+        if (cm.isServerClaim(claim)) {
+            type = cfg.getMessageRaw("info-type-server");
+        } else if (claim.isSubClaim()) {
+            Claim parent = cm.getParent(claim);
+            type = cfg.getMessageRaw("info-type-subclaim").replace("{parent}", parent == null ? "?" : parent.getName());
+        } else {
+            type = cfg.getMessageRaw("info-type-claim");
+        }
+
+        String home = cfg.getMessageRaw(claim.getHome() != null ? "info-home-set" : "info-home-center");
+        String subs = claim.isSubClaim() ? "-" : String.valueOf(claim.getSubClaims().size());
+
+        player.sendMessage(cfg.getMessageRaw("info-header").replace("{name}", claim.getName()));
+        for (String line : cfg.getMessageList("info-lines")) {
+            player.sendMessage(line
+                    .replace("{name}", claim.getName())
+                    .replace("{owner}", ownerName)
+                    .replace("{type}", type)
+                    .replace("{world}", claim.getWorldName())
+                    .replace("{x1}", String.valueOf(claim.getMinX()))
+                    .replace("{z1}", String.valueOf(claim.getMinZ()))
+                    .replace("{x2}", String.valueOf(claim.getMaxX()))
+                    .replace("{z2}", String.valueOf(claim.getMaxZ()))
+                    .replace("{chunks}", ClaimManager.formatChunks(claim.getArea()))
+                    .replace("{subs}", subs)
+                    .replace("{home}", home));
+        }
+
+        for (String flag : Claim.FLAGS) {
+            boolean value = claim.getFlag(flag, cfg.getDefaultFlag(flag));
+            String valueText = cfg.getMessageRaw(value ? "info-flag-true" : "info-flag-false");
+            if (!claim.isFlagSet(flag)) valueText += cfg.getMessageRaw("info-flag-default");
+            player.sendMessage(cfg.getMessageRaw("info-flag-line")
+                    .replace("{flag}", flag)
+                    .replace("{value}", valueText));
+        }
+    }
+
+    /**
+     * /oc sethome - imposta la home del claim (o sottoclaim) in cui ci si trova.
+     */
+    private void setHome(Player player) {
+        Claim claim = plugin.getClaimManager().getClaimAt(player.getLocation());
+        if (claim == null) {
+            player.sendMessage(plugin.getConfigManager().getMessage("not-in-any-claim"));
+            return;
+        }
+        if (!claim.getOwner().equals(player.getUniqueId()) && !plugin.getConfigManager().isAdmin(player)) {
+            player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
+            return;
+        }
+
+        claim.setHome(player.getLocation());
+        plugin.getClaimManager().saveClaims();
+        player.sendMessage(plugin.getConfigManager().getMessage("home-set").replace("{name}", claim.getName()));
+        plugin.playSound(player, Sound.ENTITY_EXPERIENCE_ORB_PICKUP);
+    }
+
+    /**
+     * /oc resize [nome] - ridimensiona o sposta un territorio.
+     * 1) /oc resize [nome]: lo strumento viene collegato al claim (il bordo del limite conta i suoi chunk come liberi);
+     * 2) si selezionano i due nuovi angoli;
+     * 3) /oc resize (o /oc confirm) applica i nuovi confini.
+     * Senza nome: il claim in modifica, altrimenti il proprio claim/sottoclaim in cui ci si trova.
+     * Admin: /oc resize <giocatore> <nome>.
+     */
+    private void resizeClaim(Player player, String[] args) {
+        ClaimManager cm = plugin.getClaimManager();
+        UUID uuid = player.getUniqueId();
+        Claim current = plugin.getResizeTarget(uuid);
+
+        Claim claim;
+        if (args.length < 2 && current != null) {
+            claim = current;
+        } else if (args.length < 2) {
+            claim = cm.getClaimAt(player.getLocation());
+            if (claim == null) {
+                player.sendMessage(plugin.getConfigManager().getMessage("not-in-any-claim"));
+                return;
+            }
+            // Senza nome solo i propri claim (come /oc delete)
+            if (!claim.getOwner().equals(uuid)) {
+                player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
+                return;
+            }
+        } else {
+            claim = findClaimFromArgs(player, args);
+            if (claim == null) return;
+            if (!claim.getOwner().equals(uuid) && !plugin.getConfigManager().isAdmin(player)) {
+                player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
+                return;
+            }
+        }
+
+        Location[] selection = plugin.getSelection(uuid);
+        boolean selectionReady = claim == current
+                && selection != null && selection[0] != null && selection[1] != null;
+
+        if (!selectionReady) {
+            // Inizio del ridimensionamento: selezione nuova, strumento collegato al claim
+            plugin.clearSelection(uuid);
+            plugin.clearPendingName(uuid);
+            plugin.setResizeTarget(uuid, claim);
+            if (!hasClaimTool(player)) giveClaimTool(player);
+            player.sendMessage(plugin.getConfigManager().getMessage("resize-started").replace("{name}", claim.getName()));
+            plugin.playSound(player, Sound.UI_BUTTON_CLICK);
+            return;
+        }
+
+        applyResize(player, claim);
+    }
+
+    /**
+     * Applica la selezione come nuovi confini del claim in modifica.
+     * Se dei sottoclaim o la home finiscono fuori, chiede conferma (ripetere il comando entro
+     * DELETE_CONFIRM_SECONDS): i sottoclaim esterni vengono eliminati e la home torna al centro.
+     */
+    private void applyResize(Player player, Claim claim) {
+        ClaimManager cm = plugin.getClaimManager();
+        UUID uuid = player.getUniqueId();
+
+        Location[] selection = plugin.getSelection(uuid);
+        if (selection == null || selection[0] == null || selection[1] == null) {
+            player.sendMessage(plugin.getConfigManager().getMessage("select-points-first"));
+            plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
+            return;
+        }
+        if (!isSameWorld(selection[0], selection[1])) {
+            player.sendMessage(plugin.getConfigManager().getMessage("selection-different-worlds"));
+            return;
+        }
+        if (!selection[0].getWorld().getName().equals(claim.getWorldName())) {
+            player.sendMessage(plugin.getConfigManager().getMessage("resize-wrong-world"));
+            return;
+        }
+
+        int minX = Math.min(selection[0].getBlockX(), selection[1].getBlockX());
+        int minZ = Math.min(selection[0].getBlockZ(), selection[1].getBlockZ());
+        int maxX = Math.max(selection[0].getBlockX(), selection[1].getBlockX());
+        int maxZ = Math.max(selection[0].getBlockZ(), selection[1].getBlockZ());
+        int newArea = calculateArea(selection[0], selection[1]);
+
+        List<Claim> lostSubs = new ArrayList<>();
+        if (claim.isSubClaim()) {
+            Claim parent = cm.getParent(claim);
+            if (parent == null || minX < parent.getMinX() || maxX > parent.getMaxX() || minZ < parent.getMinZ() || maxZ > parent.getMaxZ()) {
+                player.sendMessage(plugin.getConfigManager().getMessage("subclaim-out-of-bounds"));
+                return;
+            }
+            for (Claim sibling : parent.getSubClaims()) {
+                if (sibling != claim && sibling.intersects(claim.getWorldName(), minX, minZ, maxX, maxZ)) {
+                    player.sendMessage(plugin.getConfigManager().getMessage("area-overlapping"));
+                    return;
+                }
+            }
+        } else {
+            if (!checkMinSize(player, selection[0], selection[1])) return;
+
+            if (cm.isOverlapping(claim.getWorldName(), minX, minZ, maxX, maxZ, claim)) {
+                player.sendMessage(plugin.getConfigManager().getMessage("area-overlapping"));
+                plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
+                return;
+            }
+            // Stesso limite del bordo visivo: i chunk del claim in modifica contano come liberi
+            if (!cm.fitsLimit(player, newArea, claim)) {
+                sendLimitExceeded(player, newArea, claim);
+                return;
+            }
+            for (Claim sub : claim.getSubClaims()) {
+                if (!Claim.fitsInside(sub, minX, minZ, maxX, maxZ)) lostSubs.add(sub);
+            }
+        }
+        boolean homeLost = claim.isHomeOutside(minX, minZ, maxX, maxZ);
+
+        // Cosa si perde: conferma ripetendo il comando con la stessa selezione
+        if (!lostSubs.isEmpty() || homeLost) {
+            String key = System.identityHashCode(claim) + ":" + minX + ":" + minZ + ":" + maxX + ":" + maxZ;
+            Long requestedAt = pendingResizeTimes.get(uuid);
+            boolean confirmed = key.equals(pendingResizes.get(uuid))
+                    && requestedAt != null
+                    && System.currentTimeMillis() - requestedAt <= DELETE_CONFIRM_SECONDS * 1000L;
+
+            if (!confirmed) {
+                pendingResizes.put(uuid, key);
+                pendingResizeTimes.put(uuid, System.currentTimeMillis());
+
+                ConfigManager cfg = plugin.getConfigManager();
+                player.sendMessage(cfg.getMessage("resize-confirm-header").replace("{name}", claim.getName()));
+                if (!lostSubs.isEmpty()) {
+                    List<String> names = new ArrayList<>();
+                    for (Claim sub : lostSubs) names.add(sub.getName());
+                    player.sendMessage(cfg.getMessageRaw("resize-lose-subclaims").replace("{subs}", String.join(", ", names)));
+                }
+                if (homeLost) player.sendMessage(cfg.getMessageRaw("resize-lose-home"));
+                player.sendMessage(cfg.getMessageRaw("resize-confirm-repeat")
+                        .replace("{seconds}", String.valueOf(DELETE_CONFIRM_SECONDS)));
+                plugin.playSound(player, Sound.BLOCK_NOTE_BLOCK_BASS);
+                return;
+            }
+        }
+        pendingResizes.remove(uuid);
+        pendingResizeTimes.remove(uuid);
+
+        claim.getSubClaims().removeAll(lostSubs);
+        claim.setBounds(selection[0], selection[1]); // la home fuori dai confini viene tolta: si torna al centro
+        cm.saveClaims();
+
+        player.sendMessage(plugin.getConfigManager().getMessage("claim-resized")
+                .replace("{name}", claim.getName())
+                .replace("{chunks}", ClaimManager.formatChunks(newArea)));
+        plugin.playSound(player, Sound.ENTITY_EXPERIENCE_ORB_PICKUP);
+        removeClaimTool(player);
+        plugin.clearSelection(uuid);
+    }
+
+    /**
+     * /oc adminclaim <nome> - zona protetta del server (es. spawn): non conta nei limiti di nessuno.
+     */
+    @SuppressWarnings("deprecation")
+    private void createAdminClaim(Player player, String[] args) {
+        if (!plugin.getConfigManager().isAdmin(player)) {
+            player.sendMessage(plugin.getConfigManager().getMessage("no-permission"));
+            return;
+        }
+        if (args.length < 2) {
+            player.sendMessage(plugin.getConfigManager().getMessage("adminclaim-usage"));
+            return;
+        }
+
+        Location[] selection = plugin.getSelection(player.getUniqueId());
+        if (selection == null || selection[0] == null || selection[1] == null) {
+            player.sendMessage(plugin.getConfigManager().getMessage("select-points-first"));
+            return;
+        }
+        if (!isSameWorld(selection[0], selection[1])) {
+            player.sendMessage(plugin.getConfigManager().getMessage("selection-different-worlds"));
+            return;
+        }
+
+        String name = args[1];
+        if (plugin.getClaimManager().exists(ClaimManager.SERVER_UUID, name)) {
+            player.sendMessage(plugin.getConfigManager().getMessage("claim-already-exists"));
+            return;
+        }
+        if (isAreaOverlapping(selection[0], selection[1])) {
+            player.sendMessage(plugin.getConfigManager().getMessage("area-overlapping"));
+            plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
+            return;
+        }
+
+        plugin.getClaimManager().addClaim(new Claim(ClaimManager.SERVER_UUID, name, selection[0], selection[1], false));
+        player.sendTitle(plugin.getConfigManager().getMessageRaw("claim-created"), "§f" + name, 10, 40, 10);
+        plugin.playSound(player, Sound.ENTITY_EXPERIENCE_ORB_PICKUP);
+        removeClaimTool(player);
+        plugin.clearSelection(player.getUniqueId());
+    }
+
+    /** Mondi in cui i claim sono disattivati (disabled-worlds); gli admin non hanno questo limite. */
+    private boolean checkWorldAllowed(Player player, Location loc) {
+        if (plugin.getConfigManager().isAdmin(player)) return true;
+        String world = loc.getWorld().getName();
+        for (String disabled : plugin.getConfig().getStringList("disabled-worlds")) {
+            if (disabled.equalsIgnoreCase(world)) {
+                player.sendMessage(plugin.getConfigManager().getMessage("world-disabled"));
+                plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Lato minimo dei territori (min-claim-size). */
+    private boolean checkMinSize(Player player, Location p1, Location p2) {
+        int min = plugin.getConfig().getInt("min-claim-size", 5);
+        if (min <= 1) return true;
+
+        int width = Math.abs(p1.getBlockX() - p2.getBlockX()) + 1;
+        int length = Math.abs(p1.getBlockZ() - p2.getBlockZ()) + 1;
+        if (width >= min && length >= min) return true;
+
+        player.sendMessage(plugin.getConfigManager().getMessage("claim-too-small").replace("{min}", String.valueOf(min)));
+        plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
+        return false;
+    }
+
+    /**
+     * Titolo "area troppo vasta" con chunk richiesti e disponibili.
+     *
+     * @param editing claim che si sta ridimensionando (null per un claim nuovo)
+     */
+    @SuppressWarnings("deprecation")
+    private void sendLimitExceeded(Player player, int requestedArea, Claim editing) {
+        int available = plugin.getClaimManager().getAvailableArea(player, editing);
+
+        String title = plugin.getConfigManager().getMessageRaw("limit-exceeded");
+        String sub = plugin.getConfigManager().getMessageRaw("limit-exceeded-chunks")
+                .replace("{needed}", ClaimManager.formatChunks(requestedArea))
+                .replace("{available}", ClaimManager.formatChunks(available));
+
+        player.sendTitle(title, sub, 10, 70, 20);
+        plugin.playSound(player, Sound.ENTITY_VILLAGER_NO);
+    }
+
     /** Rimuove il tool da tutto l'inventario (non solo dalla hotbar). */
     private void removeClaimTool(Player player) {
         ItemStack[] contents = player.getInventory().getContents();
@@ -673,8 +1074,10 @@ public class ClaimCommand implements CommandExecutor, TabCompleter {
 
     private void sendHelp(Player player) {
         List<String> keys = new ArrayList<>(List.of("help-header", "help-tool", "help-create", "help-confirm",
-                "help-cancel", "help-delete", "help-subclaim", "help-view", "help-rename", "help-flag", "help-list", "help-home", "help-rtp"));
+                "help-cancel", "help-delete", "help-subclaim", "help-view", "help-rename", "help-flag", "help-list", "help-home", "help-rtp",
+                "help-info", "help-sethome", "help-resize"));
         if (player.hasPermission("onlyclaim.admin.reload")) keys.add("help-reload");
+        if (plugin.getConfigManager().isAdmin(player)) keys.add("help-adminclaim");
 
         for (String key : keys) {
             player.sendMessage(plugin.getConfigManager().getMessageRaw(key));

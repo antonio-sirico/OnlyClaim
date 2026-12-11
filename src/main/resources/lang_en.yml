@@ -148,3 +148,66 @@ help-flag: " &b/oc flag [name] <flag> <true|false> &7- Set visitor permissions"
 help-view: " &b/oc view [name] &7- Show claim borders"
 help-rtp: " &b/oc rtp &7- Random teleport"
 help-reload: " &b/oc reload &7- Reload configuration (Admin)"
+
+# ------------------------------------------
+# Claim Information (/oc info)
+# ------------------------------------------
+info-header: "&8&m--------&r &b{name} &8&m--------"
+info-lines:
+  - "&7Owner: &f{owner}"
+  - "&7Type: &f{type}"
+  - "&7World: &f{world} &8(&f{x1}, {z1} &8→ &f{x2}, {z2}&8)"
+  - "&7Size: &f{chunks} chunks"
+  - "&7Subclaims: &f{subs}"
+  - "&7Home: &f{home}"
+  - "&7Visitor permissions:"
+info-flag-line: " &8- &7{flag}: {value}"
+info-flag-true: "&aYes"
+info-flag-false: "&cNo"
+info-flag-default: " &8(default)"
+info-type-claim: "Claim"
+info-type-subclaim: "Subclaim of {parent}"
+info-type-server: "Server zone"
+info-home-set: "set"
+info-home-center: "claim center"
+
+# ------------------------------------------
+# Home, Resize and Rules
+# ------------------------------------------
+home-set: "&aHome of claim &f{name} &aset here."
+home-warmup: "&eTeleporting in &6{seconds} &eseconds, don't move..."
+home-cancelled-moved: "&cTeleport cancelled: you moved."
+claim-resized: "&aClaim &f{name} &aresized (&f{chunks} chunks&a)."
+resize-wrong-world: "&cThe selection must be in the same world as the claim."
+resize-started: "&eResizing &f{name}&e: select the two new corners with the tool (also elsewhere to move it), then use &6/oc resize &eor &6/oc confirm&e."
+resize-confirm-header: "&eResizing &f{name}&e:"
+resize-lose-subclaims: " &8- &cthese subclaims will be deleted: &f{subs}"
+resize-lose-home: " &8- &cthe home ends up outside and will go back to the claim center"
+resize-confirm-repeat: "&eRepeat the command within &6{seconds} &eseconds to confirm."
+delete-confirm: "&eThe claim &f{name} &ehas &f{subs} &esubclaims that will be deleted. Repeat the command within &6{seconds} &eseconds to confirm."
+world-disabled: "&cYou can't create claims in this world."
+claim-too-small: "&cThe claim is too small! Each side must be at least &f{min} &cblocks."
+limit-exceeded-chunks: "&7Needed: &f{needed} &7chunks - Available: &f{available}"
+selection-budget: "&7Area: &f{chunks} chunks &8| &7Available: &f{available} chunks"
+
+# ------------------------------------------
+# Admin
+# ------------------------------------------
+server-owner-name: "Server"
+adminclaim-usage: "&cUsage: /oc adminclaim <name>"
+player-no-claims: "&cPlayer &f{player} &chas no claims."
+help-info: " &b/oc info [name] &7- Claim information and permissions"
+help-sethome: " &b/oc sethome &7- Set the home of the claim you are in"
+help-resize: " &b/oc resize [name] &7- Resize or move a claim"
+help-adminclaim: " &b/oc adminclaim <name> &7- Create a protected server zone (Admin)"
+
+# ------------------------------------------
+# Selection guide (bar above the hotbar)
+# ------------------------------------------
+guide-limit: "{status} &7Area: &f{width}x{length} &8(&f{chunks} chunks&8) &7- Available: &f{available} chunks"
+guide-resize-prefix: "&e[{name}] "
+guide-ok: "&a✔"
+guide-over: "&c✘"
+guide-unlimited: "&7Area: &f{width}x{length} &8(&f{chunks} chunks&8)"
+guide-subclaim: "&7Subclaim in &b{parent} &8- &7Area: &f{width}x{length}"
+selection-too-big: "&cPoint too far: &f{needed} &cchunks needed, &f{available} &cavailable. The other point stays selected."

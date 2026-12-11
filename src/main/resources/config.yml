@@ -63,6 +63,25 @@ groups:
 # e gestire i claim degli altri.
 admin-permission: "onlyclaim.admin"
 
+# ------------------------------------------
+# Regole dei Territori
+# ------------------------------------------
+# Mondi in cui non si possono creare territori (nomi delle cartelle dei mondi)
+# Esempio: disabled-worlds: [world_nether, world_the_end]
+disabled-worlds: []
+
+# Lato minimo di un territorio in blocchi (es. 5 = almeno 5x5). 1 = nessun minimo.
+# Non vale per i sottoclaim.
+min-claim-size: 5
+
+# Secondi di attesa (senza muoversi) prima del teletrasporto con /oc home. 0 = immediato.
+# Chi ha il permesso onlyclaim.home.bypass o il permesso admin viene teletrasportato subito.
+home-warmup: 3
+
+# Giorni di inattività dopo i quali i territori di un giocatore vengono eliminati. 0 = mai.
+# Le zone del server create con /oc adminclaim non scadono.
+claim-expiration-days: 0
+
 # Frequenza di salvataggio automatico dei claim (in minuti)
 # I claim vengono comunque salvati a ogni modifica; questo è un salvataggio di sicurezza in più.
 # 0 = disattivato

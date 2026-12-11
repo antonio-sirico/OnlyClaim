@@ -31,8 +31,25 @@ public class OnlyClaim extends JavaPlugin {
     private final Map<UUID, Integer> particleTasks = new HashMap<>();
     private final Map<UUID, String> pendingNames = new HashMap<>();
     private final Map<UUID, Claim> viewedClaims = new HashMap<>();
+    private final Map<UUID, Integer> pendingHomes = new HashMap<>();
     private int autosaveTaskId = -1;
     private final NamespacedKey claimToolKey = new NamespacedKey(this, "claim_tool");
+
+    /** Claim che il giocatore sta ridimensionando/spostando con lo strumento (/oc resize <nome>). */
+    private final Map<UUID, Claim> resizeTargets = new HashMap<>();
+
+    public void setResizeTarget(UUID uuid, Claim claim) { resizeTargets.put(uuid, claim); }
+    public void clearResizeTarget(UUID uuid) { resizeTargets.remove(uuid); }
+
+    /** Claim in ridimensionamento, o null (anche se nel frattempo è stato eliminato). */
+    public Claim getResizeTarget(UUID uuid) {
+        Claim claim = resizeTargets.get(uuid);
+        if (claim != null && !claimManager.isRegistered(claim)) {
+            resizeTargets.remove(uuid);
+            return null;
+        }
+        return claim;
+    }
 
     public void setPendingName(UUID uuid, String name) { pendingNames.put(uuid, name); }
     public String getPendingName(UUID uuid) { return pendingNames.get(uuid); }
@@ -67,6 +84,15 @@ public class OnlyClaim extends JavaPlugin {
 
         // 5. Salvataggio automatico
         startAutosave();
+
+        // Guida visiva durante la selezione (bordo del limite / del claim principale)
+        Bukkit.getScheduler().scheduleSyncRepeatingTask(this, new SelectionGuide(this), 20L, SelectionGuide.PERIOD_TICKS);
+
+        // 6. Scadenza dei territori inattivi: controllo dopo 1 minuto dall'avvio e poi ogni 6 ore
+        Bukkit.getScheduler().scheduleSyncRepeatingTask(this, () -> {
+            int removed = claimManager.removeExpiredClaims(getConfig().getInt("claim-expiration-days", 0));
+            if (removed > 0) getLogger().info("Eliminati " + removed + " territori di giocatori inattivi.");
+        }, 20L * 60, 20L * 60 * 60 * 6);
 
         String version = getDescription().getVersion();
         Bukkit.getConsoleSender().sendMessage("");
@@ -197,6 +223,46 @@ public class OnlyClaim extends JavaPlugin {
         }
     }
 
+    // --- TELETRASPORTO HOME (con attesa) ---
+
+    /**
+     * Teletrasporta alla home dopo 'home-warmup' secondi senza muoversi.
+     * Admin e chi ha onlyclaim.home.bypass vengono teletrasportati subito.
+     */
+    public void startHomeTeleport(Player player, Location destination, String claimName) {
+        UUID uuid = player.getUniqueId();
+        cancelPendingHome(uuid);
+
+        int warmup = getConfig().getInt("home-warmup", 3);
+        if (warmup <= 0 || player.hasPermission("onlyclaim.home.bypass") || configManager.isAdmin(player)) {
+            completeHomeTeleport(player, destination, claimName);
+            return;
+        }
+
+        player.sendMessage(configManager.getMessage("home-warmup").replace("{seconds}", String.valueOf(warmup)));
+        int taskId = Bukkit.getScheduler().scheduleSyncDelayedTask(this, () -> {
+            pendingHomes.remove(uuid);
+            if (player.isOnline()) completeHomeTeleport(player, destination, claimName);
+        }, warmup * 20L);
+        pendingHomes.put(uuid, taskId);
+    }
+
+    private void completeHomeTeleport(Player player, Location destination, String claimName) {
+        player.teleport(destination);
+        player.sendMessage(configManager.getMessage("teleported-to").replace("{name}", claimName));
+        playSound(player, Sound.ENTITY_ENDERMAN_TELEPORT);
+    }
+
+    public boolean hasPendingHome(UUID uuid) {
+        return pendingHomes.containsKey(uuid);
+    }
+
+    /** Annulla un teletrasporto home in attesa (es. il giocatore si è mosso o è uscito). */
+    public void cancelPendingHome(UUID uuid) {
+        Integer taskId = pendingHomes.remove(uuid);
+        if (taskId != null) Bukkit.getScheduler().cancelTask(taskId);
+    }
+
     // --- STRUMENTO DI CLAIM ---
 
     /**
@@ -240,6 +306,7 @@ public class OnlyClaim extends JavaPlugin {
 
     public void clearSelection(UUID uuid) {
         if (claimToolListener != null) claimToolListener.getSelections().remove(uuid);
+        resizeTargets.remove(uuid);
         stopVisualizer(uuid);
     }
 
